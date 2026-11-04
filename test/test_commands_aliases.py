@@ -5,11 +5,12 @@ alias is named. The _alias_spec value forms are exercised with synthetic
 config entries.
 """
 
-import matthewcode as m
+from src import commands as m
+from src import config
 
 
 def test_every_configured_alias_is_registered():
-    aliases = m.CONFIG.get("aliases") or {}
+    aliases = config.CONFIG.get("aliases") or {}
     assert aliases                                  # config defines at least one
     canned = "_prompt_command."
     builtin = {t for c in m.COMMANDS for t in c.flag_command
@@ -23,7 +24,7 @@ def test_every_configured_alias_is_registered():
 
 
 def test_alias_spec_value_forms(monkeypatch):
-    monkeypatch.setitem(m.CONFIG, "aliases", {
+    monkeypatch.setitem(config.CONFIG, "aliases", {
         "zz-str": "just a prompt",
         "zz-map": {"help": "a help line", "prompt": "mapped prompt"},
     })

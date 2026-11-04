@@ -1,15 +1,16 @@
 """Tests for the central tool-output backstop cap (_cap_tool_output / _safe).
 
 Every dispatched tool result passes through _cap_tool_output, so an unbounded
-search cannot overflow the context. Expected hint text comes from m.get_prompt,
+search cannot overflow the context. Expected hint text comes from prompt.get_prompt,
 not literals, per the conftest ground rule.
 """
 
-import matthewcode as m
+from src import tools as m
+from src import prompt, shell
 
 
 def _hint(limit):
-    return m.get_prompt("pipeline_tool_errors", "output_truncated", max_limit=limit).rstrip()
+    return prompt.get_prompt("pipeline_tool_errors", "output_truncated", max_limit=limit).rstrip()
 
 
 def test_small_output_unchanged():
@@ -47,4 +48,4 @@ def test_safe_still_reports_missing_arg():
 def test_backstop_not_below_bash_cap():
     # invariant: the generic backstop must sit at or above bash_run's own limit,
     # else bash output would get the generic hint instead of its own marker
-    assert m.MAX_TOOL_OUTPUT >= m.MAX_BASH_OUTPUT
+    assert m.MAX_TOOL_OUTPUT >= shell.MAX_BASH_OUTPUT

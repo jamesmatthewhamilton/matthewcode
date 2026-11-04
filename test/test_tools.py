@@ -1,6 +1,6 @@
 """Editor-on-save normalization applied by the file tools (file_write, file_edit)."""
 
-import matthewcode as m
+from src import tools as m
 
 
 def test_normalize_trailing_whitespace():

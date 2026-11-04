@@ -1,6 +1,7 @@
 """Inline command injection: !`command` in a prompt runs and inlines its output."""
 
-import matthewcode as m
+from src import commands as m
+from src import config
 
 
 def test_inline_command_expansion():
@@ -21,6 +22,6 @@ def test_inline_command_failure_keeps_exit_code():
 
 def test_inline_command_restricted_skipped_when_not_interactive(monkeypatch):
     # 'rm' is a restricted word — non-interactive prompts must not run it
-    monkeypatch.setitem(m.CONFIG, "restricted_bash_commands", ["rm"])
+    monkeypatch.setitem(config.CONFIG, "restricted_bash_commands", ["rm"])
     out = m.expand_inline_commands("do !`rm -rf /tmp/nope`", interactive=False)
     assert out == "do [skipped restricted command: rm -rf /tmp/nope]"

@@ -5,7 +5,7 @@ command is named, so dispatch behavior is pinned independently of what
 commands exist.
 """
 
-import matthewcode as m
+from src import commands as m
 
 
 def test_dispatch_runs_command_and_splits_arg(make_ctx, make_command):

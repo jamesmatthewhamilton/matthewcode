@@ -1,6 +1,7 @@
 """Behavior of individual /command handlers (cmd_clear, cmd_history, cmd_help)."""
 
-import matthewcode as m
+from src import commands as m
+from src import history
 
 
 def test_cmd_clear_resets_state(make_ctx, tmp_path):
@@ -12,7 +13,7 @@ def test_cmd_clear_resets_state(make_ctx, tmp_path):
     assert [x["role"] for x in ctx.messages] == ["system"]
     assert ctx.session_name == "foo"                  # cleared in place, name kept
     assert ctx.session_file == sf
-    assert [x["role"] for x in m.load_history(sf)] == ["system"]   # persisted
+    assert [x["role"] for x in history.load_history(sf)] == ["system"]   # persisted
 
 
 def test_cmd_history_empty_is_safe(make_ctx, capsys):

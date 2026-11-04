@@ -2,7 +2,7 @@
 printed on its own line so it can be selected and copied verbatim from the log.
 """
 
-import matthewcode as m
+from src import display as m
 
 
 def test_bash_full_command_on_own_line(capsys):

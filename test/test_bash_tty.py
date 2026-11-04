@@ -3,27 +3,28 @@
 Runs the real docker-free mock test/docker_run_tty.sh: it reproduces docker's
 "the input device is not a TTY" failure whenever stdin/stdout aren't
 terminals. No docker, no subprocess mocking. Expected text comes from
-m.get_prompt() rather than literals, per the conftest ground rule.
+prompt.get_prompt() rather than literals, per the conftest ground rule.
 """
 
 import os
 import shlex
 import time
 
-import matthewcode as m
+from src import shell as m
+from src import config, prompt, tools
 
-MOCK = "sh " + shlex.quote(os.path.join(m.SCRIPT_DIR, "test", "docker_run_tty.sh"))
+MOCK = "sh " + shlex.quote(os.path.join(config.SCRIPT_DIR, "test", "docker_run_tty.sh"))
 HELLO = "hello from container"
 
 
 def _hint(command=MOCK):
-    return m.get_prompt("pipeline_tool_errors", "tty_required", command=command).rstrip()
+    return prompt.get_prompt("pipeline_tool_errors", "tty_required", command=command).rstrip()
 
 
 def _no_auto_tty(monkeypatch):
     # the default tty_commands now match docker-named wrappers (incl. the mock),
     # so tests of the plain-run failure path must switch detection off
-    monkeypatch.setitem(m.CONFIG, "tty_commands", [])
+    monkeypatch.setitem(config.CONFIG, "tty_commands", [])
 
 
 def test_plain_run_reports_tty_error_with_hint(monkeypatch):
@@ -68,12 +69,12 @@ def test_needs_tty_patterns():
 
 
 def test_auto_detect_uses_pty(monkeypatch):
-    monkeypatch.setitem(m.CONFIG, "tty_commands", [r"docker_run_tty\.sh"])
+    monkeypatch.setitem(config.CONFIG, "tty_commands", [r"docker_run_tty\.sh"])
     assert HELLO in m.tool_bash_run(MOCK)
 
 
 def test_tty_timeout_does_not_hang():
-    expected = m.get_prompt("pipeline_tool_errors", "bash_timeout")
+    expected = prompt.get_prompt("pipeline_tool_errors", "bash_timeout")
     for cmd in ("sleep 5", "sleep 5 & wait"):
         start = time.monotonic()
         assert m.tool_bash_run(cmd, timeout=1, tty=True) == expected
@@ -88,7 +89,7 @@ def test_tty_output_normalized():
 
 def test_tty_auto_retry_config(monkeypatch):
     _no_auto_tty(monkeypatch)               # force the plain run to fail first
-    monkeypatch.setitem(m.CONFIG, "tty_auto_retry", True)
+    monkeypatch.setitem(config.CONFIG, "tty_auto_retry", True)
     out = m.tool_bash_run(MOCK)
     assert HELLO in out
     assert "[exit code: 0]" in out
@@ -96,7 +97,7 @@ def test_tty_auto_retry_config(monkeypatch):
 
 
 def test_dispatch_coerces_tty_string():
-    assert HELLO in m.TOOL_DISPATCH["bash_run"]({"command": MOCK, "tty": "true"})
+    assert HELLO in tools.TOOL_DISPATCH["bash_run"]({"command": MOCK, "tty": "true"})
     assert m._as_bool(True) is True
     assert m._as_bool("false") is False
     assert m._as_bool("1") is True
@@ -105,11 +106,11 @@ def test_dispatch_coerces_tty_string():
 
 def test_confirm_tool_shows_tty_prompt(monkeypatch, capsys):
     monkeypatch.setattr("builtins.input", lambda *_: "y")
-    assert m.confirm_tool("bash_run", {"command": "x", "tty": True})
-    assert m.get_prompt("pipeline_confirmations", "bash_run_tty_prompt", command="x").rstrip() \
+    assert tools.confirm_tool("bash_run", {"command": "x", "tty": True})
+    assert prompt.get_prompt("pipeline_confirmations", "bash_run_tty_prompt", command="x").rstrip() \
         in capsys.readouterr().out
-    assert m.confirm_tool("bash_run", {"command": "x"})
-    assert m.get_prompt("pipeline_confirmations", "bash_run_prompt", command="x").rstrip() \
+    assert tools.confirm_tool("bash_run", {"command": "x"})
+    assert prompt.get_prompt("pipeline_confirmations", "bash_run_prompt", command="x").rstrip() \
         in capsys.readouterr().out
 
 
@@ -132,13 +133,13 @@ def test_pty_no_fd_leak_on_spawn_failure(monkeypatch):
 
 def test_piped_timeout_reaps_backgrounded_child():
     """Fix 2: a piped-path timeout kills the process group, not just the shell."""
-    marker = os.path.join(m.SCRIPT_DIR, ".pty_leak_probe")
+    marker = os.path.join(config.SCRIPT_DIR, ".pty_leak_probe")
     open(marker, "w").close()
     try:
         # a backgrounded child that would outlive a shell-only kill; it removes
         # the marker after 30s if it survives. Group-kill must prevent that.
         cmd = f"(sleep 30; rm -f {shlex.quote(marker)}) & wait"
-        assert m.tool_bash_run(cmd, timeout=1) == m.get_prompt("pipeline_tool_errors", "bash_timeout")
+        assert m.tool_bash_run(cmd, timeout=1) == prompt.get_prompt("pipeline_tool_errors", "bash_timeout")
         time.sleep(2.5)
         assert os.path.exists(marker), "backgrounded child survived the timeout kill"
     finally:
@@ -149,8 +150,8 @@ def test_piped_timeout_reaps_backgrounded_child():
 def test_auto_retry_skips_restricted_command(monkeypatch):
     """Fix 3: tty_auto_retry must not silently re-run a restricted command
     under a pty; it falls through to the hint instead."""
-    monkeypatch.setitem(m.CONFIG, "tty_auto_retry", True)
-    monkeypatch.setitem(m.CONFIG, "restricted_bash_commands", ["rm"])
+    monkeypatch.setitem(config.CONFIG, "tty_auto_retry", True)
+    monkeypatch.setitem(config.CONFIG, "restricted_bash_commands", ["rm"])
     # a restricted (rm) command that fails with a TTY-shaped error
     cmd = "rm nonexistent; echo 'the input device is not a TTY' >&2; exit 1"
     out = m.tool_bash_run(cmd)
@@ -159,12 +160,11 @@ def test_auto_retry_skips_restricted_command(monkeypatch):
 
 def test_auto_retry_still_fires_for_unrestricted():
     """Fix 3 guard is scoped: a non-restricted command still auto-retries."""
-    import matthewcode as mm
     # handled by test_tty_auto_retry_config already, but assert the guard's
     # negative branch explicitly with a fresh CONFIG patch
-    old = mm.CONFIG.get("tty_auto_retry", False)
-    mm.CONFIG["tty_auto_retry"] = True
+    old = config.CONFIG.get("tty_auto_retry", False)
+    config.CONFIG["tty_auto_retry"] = True
     try:
-        assert HELLO in mm.tool_bash_run(MOCK)
+        assert HELLO in m.tool_bash_run(MOCK)
     finally:
-        mm.CONFIG["tty_auto_retry"] = old
+        config.CONFIG["tty_auto_retry"] = old

@@ -1,7 +1,7 @@
 """Tests for exit-status-aware trimming of bash_run output and the full-output
 log file. A long *failed* command must keep the error at its tail (the old
 head-only truncation dropped it); a long *successful* one keeps only a short
-tail. Expected marker text comes from m.get_prompt, per the conftest rule.
+tail. Expected marker text comes from prompt.get_prompt, per the conftest rule.
 """
 
 import os
@@ -9,7 +9,8 @@ import re
 
 import pytest
 
-import matthewcode as m
+from src import shell as m
+from src import config, prompt
 
 BIG_FAIL = 'seq 1 100000; echo "error: undefined reference to foo" >&2; exit 2'
 BIG_OK = "seq 1 100000"
@@ -23,7 +24,7 @@ def _log_in_tmp(monkeypatch, tmp_path):
 
 def _marker_prefix():
     # the omitted count varies; match on the stable part before it
-    return m.get_prompt("pipeline_tool_errors", "bash_output_omitted",
+    return prompt.get_prompt("pipeline_tool_errors", "bash_output_omitted",
                         omitted=0, log_path=m.BASH_LOG_FILE).split("0")[0]
 
 
@@ -83,12 +84,12 @@ SCAN_CMD = ('seq 1 3000; echo "src/foo.c:88:5: error: bar undeclared"; '
 
 
 def _scan_header(shown, total):
-    return m.get_prompt("pipeline_tool_errors", "bash_omitted_matches_begin",
+    return prompt.get_prompt("pipeline_tool_errors", "bash_omitted_matches_begin",
                         shown=shown, total=total, log_path=m.BASH_LOG_FILE).rstrip()
 
 
 def _scan_footer():
-    return m.get_prompt("pipeline_tool_errors", "bash_omitted_matches_end").rstrip()
+    return prompt.get_prompt("pipeline_tool_errors", "bash_omitted_matches_end").rstrip()
 
 
 @pytest.mark.parametrize("tty", [False, True])
@@ -120,7 +121,7 @@ def test_scan_never_runs_when_nothing_omitted():
 
 
 def test_scan_respects_max_lines(monkeypatch):
-    monkeypatch.setitem(m.CONFIG, "bash_omitted_scan",
+    monkeypatch.setitem(config.CONFIG, "bash_omitted_scan",
                         {"patterns": [r"\berror\b"], "max_lines": 3})
     # errors must sit past the head slice so they land in the omitted region
     cmd = 'seq 1 3000; for i in $(seq 10); do echo "error $i"; done; seq 1 100000; exit 1'
@@ -130,7 +131,7 @@ def test_scan_respects_max_lines(monkeypatch):
 
 
 def test_scan_disabled_by_empty_patterns(monkeypatch):
-    monkeypatch.setitem(m.CONFIG, "bash_omitted_scan", {"patterns": [], "max_lines": 40})
+    monkeypatch.setitem(config.CONFIG, "bash_omitted_scan", {"patterns": [], "max_lines": 40})
     out = m.tool_bash_run(SCAN_CMD)
     assert "bar undeclared" not in out
     assert "BEGIN picked lines" not in out
@@ -138,7 +139,7 @@ def test_scan_disabled_by_empty_patterns(monkeypatch):
 
 # ---- end-to-end: a long, always-failing build script with the cause buried ----
 
-BUILD = "sh " + os.path.join(m.SCRIPT_DIR, "test", "build_fail_long.sh")
+BUILD = "sh " + os.path.join(config.SCRIPT_DIR, "test", "build_fail_long.sh")
 
 
 @pytest.mark.parametrize("tty", [False, True])

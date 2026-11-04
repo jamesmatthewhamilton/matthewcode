@@ -183,6 +183,7 @@ pipeline_next:
     - The plan's current contents are below. Find the FIRST unchecked line "- [ ]"
     - Execute only that one step, using your tools
     - When the step is done, mark it complete: use file_edit on {plan_file} to change exactly that line's "- [ ]" to "- [x]" and nothing else
+    - A checked line in your reply does not update the file. Do not claim completion until file_edit has updated the actual plan
     - Then briefly report what you did and STOP. Do NOT start the next step, even if it looks trivial
     - If the step fails, leave it unchecked, report the failure, and stop
     - If every line is already checked, say the plan is complete and stop
@@ -317,11 +318,13 @@ snippets:
     - Do not put filenames in the commit message
     - Start with capitalized word
     - Talk in past tense, 'added'
-    - End sentences with period
+    - End the commit sentence with a period, before any optional ticket tag
     - If a ticket tag is included below use that ticket tag
     - Do not put a period after the ticket
     - 'XXXX-1234' at beginning of ticket
     - '(#1)' Github style tickets at end of ticket after period
+    - Only use a ticket actually present in the request, branch, or relevant commit history: a numeric issue ID or a project key followed by digits (e.g. ABC-123). An ordinary branch name is not a ticket; never turn arbitrary branch text into a '(#...)' tag
+    - Do not wrap the commit message in quotation marks or a code block
     - If no ticket is provided, check the branch name below for the ticket name or number
     - If no ticket is provided and the branch does not contain the ticket name, determine which of the last 5 commits below is most similar to the work being committed. Copy ONLY the ticket tag (e.g. '(#25)') from that commit — NEVER copy any commit message text. If none are similar output no commit tag.
     - The commit message must describe the changes in your own words and must not be identical to any previous commit message

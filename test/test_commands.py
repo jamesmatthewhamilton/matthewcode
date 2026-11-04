@@ -6,7 +6,7 @@ Design intent that cannot be derived (e.g. exactly which built-in handlers
 need a live client) is deliberately not pinned here.
 """
 
-import matthewcode as m
+from src import commands as m
 
 
 def test_registry_invariants():

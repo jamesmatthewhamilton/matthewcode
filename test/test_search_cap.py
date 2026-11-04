@@ -1,11 +1,12 @@
 """file_find / file_grep stop at max_search_results and tell the model to
 narrow the search (text from config, per the conftest rule)."""
 
-import matthewcode as m
+from src import tools as m
+from src import prompt
 
 
 def _hint():
-    return m.get_prompt("pipeline_tool_errors", "search_truncated",
+    return prompt.get_prompt("pipeline_tool_errors", "search_truncated",
                         max_results=m.MAX_SEARCH_RESULTS).rstrip()
 
 

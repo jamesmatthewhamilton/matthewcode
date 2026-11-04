@@ -5,25 +5,26 @@ are checked over whatever snippets/aliases the live config defines — no
 snippet or alias is named.
 """
 
-import matthewcode as m
+from src import prompt as m
+from src import commands, config
 
 
 def test_snippet_mechanism(monkeypatch):
-    monkeypatch.setitem(m.CONFIG, "snippets", {"zz_rules": "- rule one\n- rule two\n"})
+    monkeypatch.setitem(config.CONFIG, "snippets", {"zz_rules": "- rule one\n- rule two\n"})
     out = m.expand_snippets("head:\n{{zz_rules}}\n- tail")
     assert out == "head:\n- rule one\n- rule two\n- tail"   # no stray blank line
     assert m.expand_snippets("keep {{zz_unknown}} as-is") == "keep {{zz_unknown}} as-is"
 
 
 def test_snippets_expand_in_every_alias_and_live_once_in_config():
-    snippets = m.CONFIG.get("snippets") or {}
-    aliases = m.CONFIG.get("aliases") or {}
+    snippets = config.CONFIG.get("snippets") or {}
+    aliases = config.CONFIG.get("aliases") or {}
     assert snippets and aliases
-    with open(m.CONFIG_FILE) as f:
+    with open(config.CONFIG_FILE) as f:
         source = f.read()
     referenced = set()
     for tok in aliases:
-        prompt = m._alias_spec(tok)[1]
+        prompt = commands._alias_spec(tok)[1]
         expanded = m.expand_snippets(prompt)
         for name in m.SNIPPET_RE.findall(prompt):
             if name not in snippets:

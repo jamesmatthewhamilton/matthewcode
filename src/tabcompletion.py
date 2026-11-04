@@ -9,7 +9,7 @@ lazily so live state (providers/sessions) is always current.
 
 Hardcodes **no** command names: the caller injects the command list and per-command
 argument resolvers, so the single source of truth for "what commands exist" lives
-in one place (matthewcode.py) and is never mirrored here.
+in one place (commands.py) and is never mirrored here.
 """
 
 from prompt_toolkit.completion import Completer, Completion

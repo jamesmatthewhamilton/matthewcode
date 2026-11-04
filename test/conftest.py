@@ -1,10 +1,11 @@
 """Shared pytest fixtures for the matthewcode test suite.
 
-matthewcode is imported as a module (main() is __main__-guarded); tests drive
-handlers with a hand-built ReplContext — no REPL, no provider, no network.
+Tests import the module that owns each function and patch dependencies where
+that module looks them up. Handlers use a hand-built ReplContext — no REPL,
+no provider, no network.
 
-Ground rule for this suite: tests may reference functions (m.cmd_clear,
-m.expand_snippets — renaming a function is a code change that should touch
+Ground rule for this suite: tests may reference functions (cmd_clear,
+expand_snippets — renaming a function is a code change that should touch
 tests), but must NOT hardcode command tokens, alias names, snippet names, or
 prompt text as string literals. Those live in the registry/config: iterate
 them, or inject synthetic entries with monkeypatch.
@@ -12,7 +13,8 @@ them, or inject synthetic entries with monkeypatch.
 
 import pytest
 
-import matthewcode as m
+from src import commands as m
+from src import history
 
 
 @pytest.fixture
@@ -22,7 +24,7 @@ def make_ctx():
         defaults = dict(args=None, console=None, client=None, messages=[],
                         session_name=None, session_file="x.json", ctx_tokens=0)
         defaults.update(kw)
-        return m.ReplContext(**defaults)
+        return history.ReplContext(**defaults)
     return _make
 
 
