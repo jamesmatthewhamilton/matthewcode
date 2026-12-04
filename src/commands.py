@@ -163,7 +163,7 @@ def cmd_history(ctx, arg):
 
 
 def cmd_diagnose(ctx, arg):
-    """Display diagnostics collected by the connection library."""
+    """Display diagnostics collected by the connection helpers."""
     base_url = connections.provider_base_url(ctx.args.provider)
     print(f"{DIM}── /diagnose {ctx.args.provider} ──{RESET}")
     print(f"  base_url: {base_url or '(none)'}")
@@ -184,7 +184,7 @@ def cmd_diagnose(ctx, arg):
 
 
 def cmd_kill_model(ctx, arg):
-    """Ask the connection library to stop the provider and display the result."""
+    """Ask the connection helpers to stop the provider and display the result."""
     managed, target = connections.terminate_provider(ctx.args.provider)
     if target:
         print(f"{GREEN}/kill-model: terminated {target}.{RESET}")

@@ -1,3 +1,11 @@
-__pycache__
+# Dirs
 archive/
+
+# Python
+__pycache__
+
+# Mac
+.DS_Store
+
+# Emacs
 .#*
