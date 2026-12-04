@@ -12,7 +12,7 @@ def test_non_bang_lines_fall_through(make_ctx):
 
 
 def test_bang_runs_and_records_context(make_ctx, tmp_path, capsys):
-    ctx = make_ctx(session_file=str(tmp_path / "s.json"))
+    ctx = make_ctx(history_file=str(tmp_path / "s.json"))
     assert m.try_run_bang_command("!echo hi", ctx, interactive=False) is True
     assert "hi" in capsys.readouterr().out
     assert len(ctx.messages) == 1
@@ -23,7 +23,7 @@ def test_bang_runs_and_records_context(make_ctx, tmp_path, capsys):
 
 def test_bang_restricted_skipped_when_not_interactive(make_ctx, tmp_path, monkeypatch):
     monkeypatch.setitem(config.CONFIG, "restricted_bash_commands", ["rm"])
-    ctx = make_ctx(session_file=str(tmp_path / "s.json"))
+    ctx = make_ctx(history_file=str(tmp_path / "s.json"))
     assert m.try_run_bang_command("!rm -rf /tmp/nope", ctx, interactive=False) is True
     assert "[skipped restricted command: rm -rf /tmp/nope]" in ctx.messages[0]["content"]
 
@@ -31,7 +31,7 @@ def test_bang_restricted_skipped_when_not_interactive(make_ctx, tmp_path, monkey
 def test_handle_input_runs_bang_before_agent_turn(make_ctx, tmp_path, monkeypatch):
     turns = []
     monkeypatch.setattr(m, "run_pipeline", lambda ctx, *, interactive: turns.append(ctx))
-    ctx = make_ctx(session_file=str(tmp_path / "s.json"))
+    ctx = make_ctx(history_file=str(tmp_path / "s.json"))
     m.handle_input("!echo hi", ctx, interactive=False)
     assert turns == []                              # no model turn for a bang line
     assert len(ctx.messages) == 1                   # only the recorded command context

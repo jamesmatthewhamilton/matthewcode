@@ -47,7 +47,7 @@ def test_prompt_tool_result_answer(tmp_path, monkeypatch, make_ctx, capsys,
              Response(calls=[{**request, "arguments": json.dumps(args)}], streamed=streamed))
     client = Client(first, Response("The file contains the example.", streamed=streamed))
     ctx = make_ctx(client=client, args=SimpleNamespace(verbose=False, yes=True),
-                   session_file=str(tmp_path / "session.json"))
+                   history_file=str(tmp_path / "session.json"))
 
     commands.handle_input("Read {{zz_subject}}", ctx, interactive=False)
 
@@ -57,7 +57,7 @@ def test_prompt_tool_result_answer(tmp_path, monkeypatch, make_ctx, capsys,
     assert assistant["tool_calls"][0]["function"]["arguments"] == args
     assert result["tool_call_id"] == assistant["tool_calls"][0]["id"]
     assert source.read_text() in result["content"]
-    assert history.load_history(ctx.session_file) == ctx.messages
+    assert history.load_history(ctx.history_file) == ctx.messages
     assert ctx.ctx_tokens == 123
     assert ctx.exit_code == 0
     output = capsys.readouterr()
@@ -127,7 +127,7 @@ def test_provider_error_then_success_clears_status(tmp_path, monkeypatch, make_c
 
     ctx = make_ctx(client=SimpleNamespace(chat=fail),
                    messages=[{"role": "user", "content": "example request"}],
-                   session_file=str(tmp_path / "session.json"))
+                   history_file=str(tmp_path / "session.json"))
     pipeline.run_pipeline(ctx, interactive=False)
     assert ctx.exit_code == 1
     assert "provider unavailable" in capsys.readouterr().err
@@ -136,7 +136,7 @@ def test_provider_error_then_success_clears_status(tmp_path, monkeypatch, make_c
     pipeline.run_pipeline(ctx, interactive=False)
     assert ctx.exit_code == 0
     assert ctx.messages[-1] == {"role": "assistant", "content": "Recovered."}
-    assert history.load_history(ctx.session_file) == ctx.messages
+    assert history.load_history(ctx.history_file) == ctx.messages
 
 
 def test_interrupted_completion_sets_interrupt_status(make_ctx):

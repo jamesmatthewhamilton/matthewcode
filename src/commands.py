@@ -21,10 +21,12 @@ from src.config import CONFIG, CONFIG_FILE
 from src.connections import LLMConnection, ProviderCatalog
 from src.display import (CYAN, DIM, GREEN, RED, RESET, YELLOW,
                          _terminal_width, _tool_summary, render_markdown)
-from src.history import (_list_session_names, load_history,
-                         plan_file, restore_history, sanitize_messages, save_history, session_path, session_vars)
+from src.history import (_list_session_names, history_path, load_history, plan_file,
+                         restore_history, sanitize_messages, save_history, session_vars)
 from src.pipeline import run_pipeline
 from src.prompt import SYSTEM_PROMPT, build_prompt, get_prompt
+from src.session_file import (SESSION_FILE_MESSAGE_NAME, refresh_session_file,
+                              session_file_message, session_file_summary_request)
 from src.shell import is_restricted_bash, tool_bash_run
 from src.tabcompletion import build_slash_completer
 from src.tools import _ask_yes_no, confirm_tool
@@ -110,7 +112,7 @@ def cmd_clear(ctx, arg):
     # `--session X --clear` actually wipes X, and /clear wipes the open session.
     ctx.messages = [{"role": "system", "content": SYSTEM_PROMPT}]
     ctx.ctx_tokens = 0
-    save_history(ctx.messages, ctx.session_file)
+    save_history(ctx.messages, ctx.history_file)
     print(f"{DIM}Conversation cleared.{RESET}")
 
 
@@ -204,14 +206,14 @@ def cmd_name(ctx, arg):
             print(f"{DIM}Session unnamed. Usage: /name <session_name>{RESET}")
         return
     new_name = arg.strip()
-    new_file = session_path(new_name)
-    if os.path.isfile(new_file) and new_name != ctx.session_name:
+    new_history_file = history_path(new_name)
+    if os.path.isfile(new_history_file) and new_name != ctx.session_name:
         if not _ask_yes_no(f"{YELLOW}Session '{new_name}' exists. Overwrite? [y/N] ", default_yes=False):
             print(f"{DIM}Cancelled.{RESET}")
             return
     ctx.session_name = new_name
-    ctx.session_file = new_file
-    save_history(ctx.messages, ctx.session_file)
+    ctx.history_file = new_history_file
+    save_history(ctx.messages, ctx.history_file)
     print(f"{DIM}Session saved as '{ctx.session_name}'{RESET}")
 
 
@@ -222,17 +224,17 @@ def cmd_session(ctx, arg):
             print(f"{DIM}Saved sessions:{RESET}")
             for s in sessions:
                 marker = f" {CYAN}<--- [Active]{RESET}" if s == (ctx.session_name or "last_session") else ""
-                msgs = load_history(session_path(s))
+                msgs = load_history(history_path(s))
                 print(f"  {s} ({len(msgs)} messages){marker}")
         else:
             print(f"{DIM}No saved sessions.{RESET}")
         return
     new_session = arg.strip()
-    save_history(ctx.messages, ctx.session_file)            # save current before switching
+    save_history(ctx.messages, ctx.history_file)            # save current before switching
     ctx.session_name = new_session
-    ctx.session_file = session_path(new_session)
-    ctx.messages = restore_history(ctx.session_file, SYSTEM_PROMPT)
-    if os.path.isfile(ctx.session_file):
+    ctx.history_file = history_path(new_session)
+    ctx.messages = restore_history(ctx.history_file, SYSTEM_PROMPT, session_name=new_session)
+    if os.path.isfile(ctx.history_file):
         print(f"{DIM}Switched to '{ctx.session_name}' ({len(ctx.messages)} messages){RESET}")
     else:
         print(f"{DIM}Created new session '{ctx.session_name}'{RESET}")
@@ -259,58 +261,57 @@ def cmd_provider(ctx, arg):
 
 
 def cmd_rebirth(ctx, arg):
-    if len(ctx.messages) <= 2:
-        print(f"{DIM}Nothing to compress.{RESET}")
-        return
-    RED_BG = "\033[41;30m"
-    rebirth_text = " Now I must destroy myself to be born again anew... 🧎 "
-    visible_len = len(rebirth_text) + 1   # emoji takes 2 columns
-    dash_len = _terminal_width() - visible_len
-    print(RED_BG + rebirth_text + RESET + RED + "—" * max(dash_len, 0) + RESET)
+    recent_msgs = [msg for msg in ctx.messages[1:]
+                   if msg["role"] != "system" and msg.get("name") != SESSION_FILE_MESSAGE_NAME]
     try:
-        rebirth_prompt = get_prompt("pipeline_rebirth", "user_prompt")
-        ctx.messages.append({"role": "user", "content": rebirth_prompt})
-        old_count = len(ctx.messages) - 1
+        if len(recent_msgs) < 2:
+            refreshed = refresh_session_file(ctx.messages, ctx.session_name)
+            if refreshed != ctx.messages:
+                save_history(refreshed, ctx.history_file)
+                ctx.messages = refreshed
+            print(f"{DIM}Nothing to compress.{RESET}")
+            return
+        RED_BG = "\033[41;30m"
+        rebirth_text = " Now I must destroy myself to be born again anew... 🧎 "
+        visible_len = len(rebirth_text) + 1   # emoji takes 2 columns
+        dash_len = _terminal_width() - visible_len
+        print(RED_BG + rebirth_text + RESET + RED + "—" * max(dash_len, 0) + RESET)
+        old_count = len(ctx.messages)
         old_tokens = ctx.ctx_tokens
 
-        # summarize with a dedicated system prompt and no tools so the summary
-        # comes back as text, not file_write calls
-        rebirth_system = get_prompt("pipeline_rebirth", "system_prompt")
-        summarize_messages = [
-            {"role": "system", "content": rebirth_system}
-        ] + ctx.messages[1:]
+        summarize_messages = [{"role": "system", "content": get_prompt("pipeline_rebirth", "system_prompt")}]
+        request = session_file_summary_request(ctx.session_name, recent_msgs)
+        if request is None:
+            summarize_messages.extend(ctx.messages[1:])
+            request = {"role": "user", "content": get_prompt("pipeline_rebirth", "user_prompt")}
+        summarize_messages.append(request)
         response = generate_completion(ctx.client, summarize_messages)
         summary_text = response.text.strip()
 
         if not summary_text:
-            ctx.messages.pop()  # remove rebirth prompt
-            print(f"{RED}Failed to generate summary.{RESET}")
+            _command_error(ctx, "Failed to generate summary.")
             return
 
         num_kept = CONFIG.get("pipeline_rebirth", {}).get("num_messages_kept", 5)
-        recent_msgs = []
-        for msg in reversed(ctx.messages):
-            if msg.get("content", "").startswith("Summarize this"):
-                continue
-            recent_msgs.insert(0, msg)
-            if len(recent_msgs) >= num_kept:
-                break
+        recent_msgs = recent_msgs[-num_kept:] if num_kept > 0 else []
         # Drop leading orphan tool results so the window starts on a clean boundary.
         while recent_msgs and recent_msgs[0].get("role") == "tool":
             recent_msgs.pop(0)
-        ctx.messages = [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "system", "content": f"Previous conversation summary:\n{summary_text}"},
-            {"role": "system", "content": f"The following {len(recent_msgs)} message(s) are the most recent user requests from before the conversation was compressed:"},
-        ] + recent_msgs
-        ctx.messages = sanitize_messages(ctx.messages)
+        with session_file_message(ctx.session_name, summary=summary_text) as snapshot:
+            messages = [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                snapshot or {"role": "system", "content": f"Previous conversation summary:\n{summary_text}"},
+                {"role": "system", "content": f"The following {len(recent_msgs)} message(s) are the most recent user requests from before the conversation was compressed:"},
+            ] + recent_msgs
+            messages = sanitize_messages(messages)
+            save_history(messages, ctx.history_file)
+        ctx.messages = messages
         ctx.ctx_tokens = 0
-        save_history(ctx.messages, ctx.session_file)
         print(f"{DIM}Rebirth complete: {old_count} messages → {len(ctx.messages)}, "
               f"{old_tokens} tokens → {len(summary_text)} chars{RESET}")
         render_markdown(summary_text)
     except Exception as e:
-        print(f"{RED}Rebirth failed: {e}{RESET}")
+        _command_error(ctx, f"Rebirth failed: {e}")
 
 
 def _alias_spec(token):
@@ -424,7 +425,7 @@ COMMANDS = [
             run=cmd_history,
             one_shot=True),
     Command(flag_command=("rebirth",),
-            help="Ask the LLM to summarize the session. Delete all conversation history and replace with the summary.",
+            help="Compress the conversation and record progress in the Markdown session file if it exists.",
             run=cmd_rebirth,
             is_flag=False),
     Command(flag_command=("plan",),
@@ -440,7 +441,7 @@ COMMANDS = [
             needs_client=True,
             one_shot=True),
     Command(flag_command=("session",),
-            help="Switch to session <arg>. If none exists, create new session named <arg>.",
+            help="List sessions or open <arg>. A fresh session reads <arg>.md if present. Refer to it in chat with {{session_file}}.",
             run=cmd_session,
             arghint="[<arg>]",
             arg_values=_list_session_names,
@@ -553,17 +554,23 @@ def run_prompt_command(cmd, *, interactive):
     return out
 
 
-def expand_inline_commands(text, *, interactive):
+def expand_inline_commands(text, *, interactive, expand_variables=str):
     """Claude Code-style dynamic context injection: replace each !`command` in a
     prompt with the command's output before it is sent to the model. Runs for
     every prompt source (REPL, --prompt, aliases)."""
-    def _expand(match):
-        cmd = match.group(1)
+    # Parse command boundaries before inserting filenames that may contain backticks.
+    parts = []
+    start = 0
+    for match in INLINE_CMD_RE.finditer(text):
+        parts.append(expand_variables(text[start:match.start()]))
+        cmd = expand_variables(match.group(1))
         out = run_prompt_command(cmd, interactive=interactive)
         if interactive:
             print(f"{DIM}!`{cmd}` → {len(out)} chars{RESET}")
-        return out
-    return INLINE_CMD_RE.sub(_expand, text)
+        parts.append(out)
+        start = match.end()
+    parts.append(expand_variables(text[start:]))
+    return "".join(parts)
 
 
 def try_run_bang_command(user_input, ctx, *, interactive):
@@ -583,5 +590,5 @@ def try_run_bang_command(user_input, ctx, *, interactive):
     ctx.messages.append({"role": "user",
                          "content": get_prompt("pipeline_bang_command", "user_prompt",
                                                command=cmd, output=out)})
-    save_history(ctx.messages, ctx.session_file)
+    save_history(ctx.messages, ctx.history_file)
     return True

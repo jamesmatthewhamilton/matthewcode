@@ -33,7 +33,7 @@ def test_offline_commands_never_connect(handler, tmp_path, monkeypatch):
     monkeypatch.setattr(matthewcode, "HISTORY_DIR", str(tmp_path))
     command = next(c for c in commands.COMMANDS if c.one_shot and c.run is handler)
     assert matthewcode.main([f"--{command.flag_command[0]}"]) == 0
-    assert Path(history.session_path()).is_file()
+    assert Path(history.history_path()).is_file()
 
 
 def test_help_from_another_directory(tmp_path):
@@ -70,7 +70,7 @@ def test_piped_prompt_uses_completion_and_saves_session(tmp_path, monkeypatch, c
     command = next(c for c in commands.COMMANDS if not c.is_command)
     assert matthewcode.main([f"--{command.flag_command[0]}"]) == 0
     assert len(connected) == 1
-    assert history.load_history(history.session_path())[-1]["content"] == Response.text
+    assert history.load_history(history.history_path())[-1]["content"] == Response.text
     assert capsys.readouterr().out == Response.text + "\n"
 
 
@@ -80,11 +80,11 @@ def test_history_repair_restores_system_prompt(mode, saved, tmp_path, monkeypatc
     monkeypatch.setattr(history, "HISTORY_DIR", str(tmp_path))
     monkeypatch.setattr(matthewcode, "HISTORY_DIR", str(tmp_path))
     name = "zz-restored-session"
-    history.save_history(saved, history.session_path(name))
+    history.save_history(saved, history.history_path(name))
     if mode == "startup":
         ctx = matthewcode.create_context(SimpleNamespace(resume_name=name))
     else:
-        ctx = make_ctx(session_file=str(tmp_path / "previous.json"))
+        ctx = make_ctx(history_file=str(tmp_path / "previous.json"))
         command = next(c for c in commands.COMMANDS if c.run is commands.cmd_session
                        and not c.one_shot)
         commands.handle_input(f"/{command.flag_command[0]} {name}", ctx, interactive=True)

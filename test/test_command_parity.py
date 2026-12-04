@@ -110,7 +110,7 @@ def test_alias_empty_completion_fails_on_both_surfaces(mode, invoke, monkeypatch
 
     assert invoke(command, mode, SimpleNamespace(chat=chat)) == 1
     assert chat.call_count == 1
-    messages = history.load_history(history.session_path())
+    messages = history.load_history(history.history_path())
     assert messages[-1]["role"] == "user"
     assert all(message["role"] != "assistant" for message in messages)
 
@@ -134,7 +134,7 @@ def test_interactive_command_clears_previous_failure(make_ctx, monkeypatch, tmp_
     monkeypatch.setattr(pipeline, "QUOTES", [])
     ctx = make_ctx(args=SimpleNamespace(verbose=False, yes=False),
                    client=SimpleNamespace(chat=Mock(return_value=Response())),
-                   session_file=str(tmp_path / "session.json"))
+                   history_file=str(tmp_path / "session.json"))
     commands.handle_input("A synthetic request", ctx, interactive=True)
     assert ctx.exit_code == 1
 

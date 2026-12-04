@@ -18,7 +18,7 @@ from prompt_toolkit.shortcuts import CompleteStyle
 from src import commands, connections
 from src.config import HISTORY_DIR
 from src.display import DIM, RED, RESET, console, _terminal_width, render_terminal_bar, show_splash
-from src.history import ReplContext, load_history, restore_history, save_history, session_path
+from src.history import ReplContext, load_history, restore_history, save_history, history_path
 from src.prompt import SYSTEM_PROMPT, get_prompt
 
 
@@ -52,7 +52,7 @@ def main(argv=None):
         else:
             show_splash(client, ctx.ctx_tokens)
             run_interactive(ctx)
-    save_history(ctx.messages, ctx.session_file)
+    save_history(ctx.messages, ctx.history_file)
     return ctx.exit_code
 
 
@@ -97,24 +97,24 @@ def select_command(args):
 def create_context(args, *, client=None, interactive=False, offline=False):
     """Restore the directory's session and construct shared conversation state."""
     name = args.resume_name
-    path = session_path(name) if name else session_path()
+    history_file = history_path(name) if name else history_path()
     if not offline:
-        if name and not os.path.isfile(path):
+        if name and not os.path.isfile(history_file):
             print(f"{DIM}Created new session '{name}'{RESET}")
         elif not name:
             legacy = os.path.join(HISTORY_DIR, "last_session.json")
-            if os.path.isfile(legacy) and not os.path.isfile(path):
+            if os.path.isfile(legacy) and not os.path.isfile(history_file):
                 os.makedirs(HISTORY_DIR, exist_ok=True)
-                os.rename(legacy, path)
-    messages = (load_history(path) if offline else
-                restore_history(path, SYSTEM_PROMPT,
+                os.rename(legacy, history_file)
+    messages = (load_history(history_file) if offline else
+                restore_history(history_file, SYSTEM_PROMPT, session_name=name,
                                 resume_prompt=get_prompt("pipeline_session_resume", "system_prompt")))
-    if not offline and interactive and os.path.isfile(path):
+    if not offline and interactive and os.path.isfile(history_file):
         label = f"session '{name}'" if name else "last session"
         print(f"{DIM}Resumed {label} ({len(messages)} messages){RESET}")
     tokens = 0 if offline else sum(len(str(message.get("content", ""))) for message in messages) // 4
     return ReplContext(args=args, console=console, client=client, messages=messages,
-                       session_name=name, session_file=path, ctx_tokens=tokens,
+                       session_name=name, history_file=history_file, ctx_tokens=tokens,
                        interactive=interactive)
 
 

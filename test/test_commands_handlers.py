@@ -5,15 +5,15 @@ from src import history
 
 
 def test_cmd_clear_resets_state(make_ctx, tmp_path):
-    sf = str(tmp_path / "s.json")
+    history_file = str(tmp_path / "s.json")
     ctx = make_ctx(messages=[{"role": "user", "content": "hi"}],
-                   session_name="foo", session_file=sf, ctx_tokens=99)
+                   session_name="foo", history_file=history_file, ctx_tokens=99)
     m.cmd_clear(ctx, "")
     assert ctx.ctx_tokens == 0
     assert [x["role"] for x in ctx.messages] == ["system"]
     assert ctx.session_name == "foo"                  # cleared in place, name kept
-    assert ctx.session_file == sf
-    assert [x["role"] for x in history.load_history(sf)] == ["system"]   # persisted
+    assert ctx.history_file == history_file
+    assert [x["role"] for x in history.load_history(history_file)] == ["system"]   # persisted
 
 
 def test_cmd_history_empty_is_safe(make_ctx, capsys):

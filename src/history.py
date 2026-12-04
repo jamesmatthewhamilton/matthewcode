@@ -2,15 +2,20 @@
 
 ReplContext holds the current session. History is a JSON list of messages:
 user input, generated continuations, and the results of executed tools.
-Session files are scoped to the launch directory; plan files follow the current
-directory. Repairing tool-call/result pairs keeps saved input valid for providers.
+JSON histories are scoped to the launch directory. Markdown session and plan
+files belong to the current directory. Repairing tool-call/result pairs keeps
+saved input valid for providers.
 """
 
 import json
 import os
+from pathlib import Path
+import sys
+import tempfile
 
 from src.config import HISTORY_DIR
 from src.display import DIM, RESET
+from src.session_file import refresh_session_file, restore_session_file_reference, session_file_path
 
 SESSION_DIR_KEY = os.getcwd()
 UNNAMED_SESSION_LABEL = "default"
@@ -24,17 +29,22 @@ class ReplContext:
     """
 
     def __init__(self, *, args, console, client, messages,
-                 session_name, session_file, ctx_tokens, interactive=True):
+                 session_name, history_file, ctx_tokens, interactive=True):
         self.args = args
         self.console = console
         self.client = client
         self.messages = messages
         self.session_name = session_name
-        self.session_file = session_file
+        self.history_file = history_file
         self.ctx_tokens = ctx_tokens
         self.interactive = interactive
         self.should_exit = False
         self.exit_code = 0  # Status of the latest command or completion turn.
+
+    @property
+    def session_file(self):
+        """The active session's Markdown file, if present."""
+        return session_file_path(self.session_name)
 
 
 def _encode_path(path):
@@ -42,7 +52,7 @@ def _encode_path(path):
     return os.path.abspath(path).replace("!", "!!").replace("/", "!")
 
 
-def session_path(name="last_session"):
+def history_path(name="last_session"):
     return os.path.join(HISTORY_DIR, f"{_encode_path(SESSION_DIR_KEY)}!{name}.json")
 
 
@@ -68,32 +78,46 @@ def plan_file(ctx):
 def session_vars(ctx):
     """Dynamic per-session prompt variables: usable as {{name}} in any prompt
     (via expand_snippets) and as {name} format vars in pipeline templates."""
+    session_file = ctx.session_file
     return {
         "session_name": ctx.session_name or UNNAMED_SESSION_LABEL,
+        "session_file": session_file.name if session_file is not None else "(no session file)",
         "plan_file": plan_file(ctx),
     }
 
 
-def save_history(messages, session_file):
+def save_history(messages, history_file):
     os.makedirs(HISTORY_DIR, exist_ok=True)
-    with open(session_file, "w") as f:
-        json.dump(messages, f, indent=2, default=str)
+    # Keep the previous conversation available if saving its replacement fails.
+    pending = tempfile.NamedTemporaryFile("w", dir=Path(history_file).parent, delete=False)
+    try:
+        with pending:
+            json.dump(messages, pending, indent=2, default=str)
+        os.replace(pending.name, history_file)
+    finally:
+        Path(pending.name).unlink(missing_ok=True)
 
 
-def load_history(session_file):
-    if os.path.isfile(session_file):
-        with open(session_file, "r") as f:
+def load_history(history_file):
+    if os.path.isfile(history_file):
+        with open(history_file, "r") as f:
             return json.load(f)
     return []
 
 
-def restore_history(session_file, system_prompt, *, resume_prompt=None):
+def restore_history(history_file, system_prompt, *, session_name=None, resume_prompt=None):
     """Restore usable conversation state for startup or an active session switch."""
-    messages = load_history(session_file)
+    messages = load_history(history_file)
     if messages:
-        messages = sanitize_messages(messages)
+        messages = [restore_session_file_reference(m, session_name) for m in sanitize_messages(messages)]
     if not messages:
-        return [{"role": "system", "content": system_prompt}]
+        messages = [{"role": "system", "content": system_prompt}]
+    if len(messages) == 1 and messages[0]["role"] == "system":
+        try:
+            return refresh_session_file(messages, session_name)
+        except (OSError, UnicodeError) as error:
+            print(f"Could not read session file {session_name}.md: {error}", file=sys.stderr)
+        return messages
     if resume_prompt and messages[-1]["role"] != "user":
         messages.append({"role": "system", "content": resume_prompt})
     return messages

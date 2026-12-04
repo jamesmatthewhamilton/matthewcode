@@ -116,10 +116,11 @@ pipeline_main:
 
     Rules:
     - Rule Override: Any rule below may be overridden when the user explicitly requests a different approach
+    - When an author name is needed always use: 'Matthew Hamilton'
+    - NEVER create document files, except for the 'Session File'
     - ALWAYS read a file before editing it
     - Search narrowly: give file_grep/file_find a specific path and pattern, and read large files in line ranges, never whole
     - NEVER delete files
-    - When an author name is needed use: 'Matthew Hamilton'
 
     Style Rules:
     - NEVER use emojis
@@ -195,6 +196,16 @@ pipeline_session_resume:
   system_prompt: |
     The user has returned to this session. Wait for their next message.
     Do not continue any previous task unless they explicitly ask you to.
+
+pipeline_session_file:
+  context: |-
+    When the user says "Session File", they mean {session_file}, the Markdown file for session {session_name} in the current directory. Use it as read-only background.
+
+    {session_file_contents}
+  summary_prompt: |-
+    Summarize this transcript in a short progress note for the Session File, {session_file}. Record the actual questions and answers, confirmed work, and open items. Preserve exact results.
+
+    {transcript}
 
 pipeline_rebirth:
   num_messages_kept: 4
@@ -328,7 +339,7 @@ snippets:
 
 aliases:
   qcm:
-    help: Quick commit message generated from the current git diff.
+    help: Quick commit message generated from the current git diff --staged.
     prompt: |
       - Generate a concise commit message for the staged diff below
       - If the staged diff is (empty) use the unstaged diff instead
@@ -340,15 +351,12 @@ aliases:
       Staged diff:
       !`git diff --staged`
 
-      Unstaged diff:
-      !`git diff`
-
       Branch: !`git branch --show-current`
 
       Last 5 commits (for ticket-tag lookup only, do not copy):
       !`git log --oneline -5`
   qacm:
-    help: Quick architect commit message. Splits current work into 1-3 commits and commits them.
+    help: Quick architect commit message(s). Split current work into 1 or multiple commits and commits them.
     prompt: |
       - The user is explicitly asking you to commit: divide the work below into 1-3 logical commits and CREATE them with git commands
       - Step 1: state your commit plan — for each group, the whole files it contains and its commit message
@@ -367,8 +375,8 @@ aliases:
       Status (snapshot from before you started):
       !`git status --short`
 
-      Diff (staged and unstaged — also a snapshot from before you started; once you begin committing, trust 'git status' over this and never re-add a file it no longer lists):
-      !`git diff HEAD`
+      Staged diff:
+      !`git diff `
 
       Branch: !`git branch --show-current`
 
@@ -403,7 +411,7 @@ aliases:
       Diff:
       !`git diff HEAD`
   q1:
-    help: Answer in one sentence from now on (code blocks still allowed).
+    help: Answer in one sentence from now on. Code blocks, tables, diagrams allowed.
     prompt: |
       - From now on, answer in a single sentence
-      - You may still include code blocks or examples, with at most one sentence between each
+      - You may still include code blocks, tables, diagrams - with at most one sentence between each

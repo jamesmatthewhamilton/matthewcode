@@ -77,7 +77,7 @@ def finish_turn(ctx, text, *, interactive):
         else:
             print(text)
         ctx.messages.append({"role": "assistant", "content": text})
-    save_history(ctx.messages, ctx.session_file)
+    save_history(ctx.messages, ctx.history_file)
 
 
 def recover_turn(ctx, error, *, interactive):
@@ -91,7 +91,7 @@ def recover_turn(ctx, error, *, interactive):
         ctx.messages = sanitize_messages(ctx.messages)
         while len(ctx.messages) > 1 and ctx.messages[-1]["role"] != "user":
             ctx.messages.pop()
-        save_history(ctx.messages, ctx.session_file)
+        save_history(ctx.messages, ctx.history_file)
         if interactive:
             print(f"{DIM}(rolled back to last clean state — try again){RESET}")
 
