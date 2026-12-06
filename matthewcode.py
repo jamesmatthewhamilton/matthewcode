@@ -42,8 +42,8 @@ def main(argv=None):
         ctx = create_context(args, client=client, interactive=oneshot is None and args.prompt is None)
         if args.prompt is not None:
             args.yes = True  # --prompt has no terminal for approval questions
-            text = sys.stdin.read().strip() if args.prompt == "-" else args.prompt
-            if not text:
+            text = sys.stdin.read() if args.prompt == "-" else args.prompt
+            if not text.strip():
                 print("No input received.", file=sys.stderr)
                 return 1
             commands.handle_input(text, ctx, interactive=False)
@@ -128,11 +128,11 @@ def run_interactive(ctx):
             print(render_terminal_bar(ctx, _terminal_width()))
             text = pt_prompt(ANSI("◗ "), history=history, completer=completer,
                              complete_while_typing=False,
-                             complete_style=CompleteStyle.READLINE_LIKE).strip()
+                             complete_style=CompleteStyle.READLINE_LIKE)
         except (EOFError, KeyboardInterrupt):
             print(f"\n{DIM}Bye!{RESET}")
             break
-        if not text:
+        if not text.strip():
             continue
         commands.handle_input(text, ctx, interactive=True)
         if ctx.should_exit:

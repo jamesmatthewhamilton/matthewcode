@@ -53,7 +53,7 @@ def test_cmd_plan_with_arg_composes_and_dispatches(make_ctx, tmp_path, monkeypat
     monkeypatch.chdir(tmp_path)
     captured = []
     monkeypatch.setattr(m, "handle_input",
-                        lambda text, ctx, *, interactive: captured.append(text))
+                        lambda text, ctx, **kwargs: captured.append(text))
     monkeypatch.setitem(config.CONFIG, m.PIPELINE_PLAN, {"user_prompt": "plan for {plan_file}"})
     ctx = make_ctx()
     m.cmd_plan(ctx, "do the thing")
@@ -66,7 +66,7 @@ def test_cmd_next_short_circuits_locally(make_ctx, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     captured = []
     monkeypatch.setattr(m, "handle_input",
-                        lambda text, ctx, *, interactive: captured.append(text))
+                        lambda text, ctx, **kwargs: captured.append(text))
     monkeypatch.setitem(config.CONFIG, m.PIPELINE_NEXT, {"user_prompt": "next in {plan_file}"})
     ctx = make_ctx()
     m.cmd_next(ctx, "")                                     # no plan file
@@ -84,18 +84,18 @@ def test_cmd_next_short_circuits_locally(make_ctx, tmp_path, monkeypatch):
 def test_dispatch_prompt_appends_arg(make_ctx, monkeypatch):
     captured = []
     monkeypatch.setattr(m, "handle_input",
-                        lambda text, ctx, *, interactive: captured.append(text))
+                        lambda text, ctx, *, interactive, raw_user_input: captured.append((text, raw_user_input)))
     ctx = make_ctx()
     m._dispatch_prompt(ctx, "base prompt")
     m._dispatch_prompt(ctx, "base prompt", "extra")
-    assert captured == ["base prompt", "base prompt\n\nextra"]
+    assert captured == [("base prompt", ""), ("base prompt\n\nextra", "extra")]
 
 
 def test_prompt_command_routes_through_dispatch(make_ctx, monkeypatch):
     # regression: aliases share the same dispatch tail as the plan commands
     captured = []
     monkeypatch.setattr(m, "handle_input",
-                        lambda text, ctx, *, interactive: captured.append(text))
+                        lambda text, ctx, **kwargs: captured.append(text))
     monkeypatch.setitem(config.CONFIG, "aliases", {"zz-test-alias": "alias prompt"})
     ctx = make_ctx()
     m._prompt_command("zz-test-alias")(ctx, "tail")

@@ -1,6 +1,7 @@
 """Check how named sessions read, reference, and update their Markdown files."""
 
 from concurrent.futures import ThreadPoolExecutor
+import json
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -32,6 +33,13 @@ def add_turn(ctx):
 
 def snapshots(ctx):
     return [m["content"] for m in ctx.messages if m.get("name") == SESSION_FILE_MESSAGE_NAME]
+
+
+def corrected_summary(summary, edits, evidence="The build passed."):
+    if isinstance(edits, dict):
+        edits = {key: {"evidence": evidence, "replacement": value} for key, value in edits.items()}
+    payload = json.dumps({"session-file-corrections": edits})
+    return f"{summary}\n\n```json\n{payload}\n```"
 
 
 @pytest.mark.parametrize("use_switch", [False, True])
@@ -181,7 +189,7 @@ def test_absent_or_unnamed_session_file_uses_normal_rebirth(project, monkeypatch
     assert other.read_text() == "unrelated"
 
 
-def test_rebirth_uses_one_configured_prompt_for_history_and_session_file(project, monkeypatch):
+def test_rebirth_uses_one_configured_prompt_for_history_and_session_file(project, monkeypatch, rebirth_timestamp):
     instructions = "Record the observed test result."
     monkeypatch.setitem(config.CONFIG["pipeline_rebirth"], "user_prompt", instructions)
     summary = "47 tests passed."
@@ -215,7 +223,7 @@ def test_rebirth_uses_one_configured_prompt_for_history_and_session_file(project
     assert "47 passed" in request["content"] and "bash_run" in request["content"]
     assert "Session resume instructions." not in request["content"]
     assert "Human-owned requirements." not in request["content"]
-    assert session_file.read_text() == f"{human_text}\n{WORK_HEADING}\n\n> {summary}\n"
+    assert session_file.read_text() == f"{human_text}\n{WORK_HEADING}\n\n### {rebirth_timestamp}\n\n> {summary}\n"
     assert not (project / "history-only.md").exists()
 
 
@@ -281,7 +289,7 @@ def test_rebirth_uses_current_session_file_and_appends_each_summary_once(project
     assert history.load_history(ctx.history_file) == ctx.messages
 
 
-def test_existing_section_preserves_human_sections_and_markdown_examples(project):
+def test_existing_section_preserves_human_sections_and_markdown_examples(project, rebirth_timestamp):
     session_file = project / "1234.md"
     prefix = (f"---\ntitle: Example\n{WORK_HEADING}\n---\n"
               f"# Résumé  \n\n```markdown\n{WORK_HEADING}\n```\n\n"
@@ -289,9 +297,103 @@ def test_existing_section_preserves_human_sections_and_markdown_examples(project
     suffix = b"Acceptance criteria\n-------------------\n\n- Leave me alone.  \n"
     session_file.write_bytes(prefix + suffix)
     with session_file_message("1234", summary="A new note.") as message:
-        expected = prefix + b"> A new note.\n\n" + suffix
+        expected = prefix + f"### {rebirth_timestamp}\n\n> A new note.\n\n".encode() + suffix
         assert session_file.read_bytes() == expected
         assert message["content"].endswith(expected.decode())
+
+
+def test_rebirth_corrects_only_live_progress_lines_and_dates_the_new_entry(project, monkeypatch, rebirth_timestamp):
+    path = project / "1234.md"
+    prefix = f"# Café\r\n\r\n## Description\r\n\r\n> Human requirement.  \r\n\r\n{WORK_HEADING}\r\n"
+    body = ("\r\n> Build is blocked.\r\n> Keep this decision.  \r\n\r\n"
+            "### 2025-10-11T19:20:21Z\r\n\r\n> Tests pending.\r\n\r\n"
+            "```md\r\n> Fenced example.\r\n```\r\n\r\n")
+    suffix = "Sign-off\r\n--------\r\n\r\n> Human sign-off.  \r\n"
+    path.write_bytes((prefix + body.replace("Build is blocked.", "Cached claim.") + suffix).encode())
+    ctx = open_session()
+    add_turn(ctx)
+    path.write_bytes((prefix + body + suffix).encode())
+    summary = "Build and tests passed."
+    edits = {2: "Build was blocked until the compiler was installed.", 7: "Tests passed."}
+    generate = Mock(return_value=SimpleNamespace(text=corrected_summary(summary, edits)))
+    monkeypatch.setattr(rebirth, "generate_completion", generate)
+
+    assert rebirth.run_rebirth(ctx) == summary
+    generate.assert_called_once()
+    request = generate.call_args.args[1][-1]["content"]
+    previous = json.loads(request.split("\n\n", 1)[0])
+    assert previous["rebirth_utc"] == rebirth_timestamp
+    dated = previous["prior_work_so_far_by_utc_date"]
+    assert dated == {"undated": {"2": "Build is blocked.", "3": "Keep this decision.  "},
+                     "2025-10-11T19:20:21Z": {"7": "Tests pending."}}
+    assert all(s not in request for s in ("Cached claim.", "Human requirement.", "Fenced example.", "Human sign-off."))
+    body = body.replace("Build is blocked.", edits[2]).replace("Tests pending.", edits[7])
+    expected = prefix + body + f"### {rebirth_timestamp}\r\n\r\n> {summary}\r\n\r\n" + suffix
+    assert path.read_bytes() == expected.encode()
+    assert snapshots(ctx)[0].endswith(expected) and history.load_history(ctx.history_file) == ctx.messages
+
+
+@pytest.mark.parametrize("edits", [{"1": "Replace the heading"}, {"2": "One\n## Two"}, ["bad"], {"2": ""}])
+def test_invalid_progress_corrections_preserve_file_and_history(project, monkeypatch, edits):
+    path = project / "1234.md"
+    original = f"# Goal\n\n{WORK_HEADING}\n\n> Build is blocked.\n"
+    path.write_text(original)
+    ctx = open_session()
+    add_turn(ctx)
+    history.save_history(ctx.messages, ctx.history_file)
+    monkeypatch.setattr(rebirth, "generate_completion",
+                        Mock(return_value=SimpleNamespace(text=corrected_summary("Built.", edits))))
+    commands.cmd_rebirth(ctx, "")
+    assert ctx.exit_code == 1 and path.read_text() == original
+    assert ctx.messages == history.load_history(ctx.history_file)
+    assert snapshots(ctx)[0].endswith(original)
+
+
+def test_rebirth_recognizes_only_a_complete_top_level_corrections_block():
+    progress = {2: (None, "Pending.")}
+    dialogue = [{"role": "assistant", "content": "The build passed."}]
+    literal = "A Markdown example:\n\n````markdown\n```session-file-corrections\n{}\n```\n````"
+    assert rebirth._summary_reply(literal, progress, dialogue) == (literal, {})
+    block = corrected_summary("", {2: "Resolved."}).replace("```", "~~~")
+    assert rebirth._summary_reply(literal + block, progress, dialogue) == (literal, {2: (progress[2], "Resolved.")})
+    body = json.dumps({"2": {"evidence": "The build passed.", "replacement": "Resolved."}})
+    for label in ("**Session file corrections**\n\n```json", "```session-file-corrections"):
+        reply = f"Built.\n\n---\n\n{label}\n{body}\n```"
+        assert rebirth._summary_reply(reply, progress, dialogue) == ("Built.", {2: (progress[2], "Resolved.")})
+    with pytest.raises(ValueError, match="quote evidence"):
+        rebirth._summary_reply(corrected_summary("Built.", {2: "Done."}, evidence="Invented."), progress, dialogue)
+    for invalid in ('{"2": "Fixed."}', '{invalid json}\n```'):
+        with pytest.raises(ValueError, match="Session File corrections"):
+            rebirth._summary_reply("Built.\n\n```session-file-corrections\n" + invalid, progress, dialogue)
+
+
+@pytest.mark.parametrize("failure", [None, "concurrent edit", "history save"])
+def test_progress_corrections_preserve_concurrent_changes_and_roll_back_on_failure(project, monkeypatch, failure):
+    path = project / "1234.md"
+    original = f"# Initial\n\n{WORK_HEADING}\n\n> Still blocked."
+    path.write_text(original)
+    ctx = open_session()
+    add_turn(ctx)
+    history.save_history(ctx.messages, ctx.history_file)
+    saved = history.load_history(ctx.history_file)
+    intervening = original.replace("# Initial", "# Revised by the user")
+    if failure == "concurrent edit":
+        intervening = intervening.replace("Still blocked.", "Another author clarified the blocker.")
+
+    def summarize(client, messages):
+        path.write_text(intervening)
+        return SimpleNamespace(text=corrected_summary("Checks passed.", {2: "Fixed."}))
+
+    monkeypatch.setattr(rebirth, "generate_completion", summarize)
+    if failure == "history save":
+        monkeypatch.setattr(rebirth, "save_history", Mock(side_effect=OSError("disk full")))
+    commands.cmd_rebirth(ctx, "")
+    if failure:
+        assert ctx.exit_code == 1 and path.read_text() == intervening
+        assert ctx.messages == history.load_history(ctx.history_file) == saved
+    else:
+        assert ctx.exit_code == 0 and path.read_text().startswith(intervening.replace("Still blocked.", "Fixed."))
+        assert path.read_text().endswith("> Checks passed.\n")
 
 
 @pytest.mark.parametrize("has_turn", [False, True])
@@ -348,7 +450,7 @@ def test_failed_or_empty_rebirth_preserves_session_file_and_history(project, mon
         monkeypatch.setattr(history.json, "dump", fail_mid_write)
     monkeypatch.setattr(rebirth, "generate_completion", generate)
     commands.cmd_rebirth(ctx, "")
-    assert generate.call_count == (failure != "nothing")
+    assert generate.call_count == (failure not in ("nothing", "session_file"))
     assert ctx.exit_code == (failure != "nothing")
     assert ctx.messages == original == history.load_history(ctx.history_file)
     assert session_file.read_bytes() == original_session_file

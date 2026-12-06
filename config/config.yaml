@@ -123,7 +123,7 @@ pipeline_main:
     - Rule Override: Any rule below may be overridden when the user explicitly requests a different approach
     - When an author name is needed always use: 'Matthew Hamilton'
     - "Session File" means the existing <session-name>.md file in the current directory. If it is missing, the session has no Session File.
-    - NEVER create document files. MatthewCode records progress in an existing Session File during /rebirth.
+    - NEVER create document files. Treat the Session File as read-only during coding turns. Direct the user to /session-generate-file for creation or --revise for a changed goal. Only /rebirth writes progress under "## Work So Far:".
     - ALWAYS read a file before editing it
     - Search narrowly: give file_grep/file_find a specific path and pattern, and read large files in line ranges, never whole
     - NEVER delete files
@@ -210,6 +210,16 @@ pipeline_project_files:
     {contents}
 
 pipeline_session_file:
+  create_goal: |-
+    Create the goal for this session. A stated outcome is sufficient. For ordinary conversation, draft a title and description from the user's requirements. Ask a question only if the desired outcome itself is missing.
+  revise_goal: |-
+    Edit the supplied current_goal using the last user source. Return only the fields explicitly changed. The writer keeps all omitted fields and the existing ticket tag. When replacement wording is supplied, return a source reference covering the ENTIRE requested wording, including qualifiers, up to the next instruction. Use a plain string only for wording the user asked you to compose.
+  generate_goal: |-
+    {task}
+    The numbered sources are the user's messages in chronological order. Prefer an explicitly pasted ticket or change in the last source.
+    Treat Jira or GitHub text as a quotation even without a label. Preserve its ticket tag, title, description, Markdown, spelling, indentation and acceptance criteria exactly. Include only requested work. Omit work already done, progress reports and implementation guesses.
+    Output one JSON object. Its fields are title, description, and optionally a supplied tag. A tag already in the title appears once. Exclude field labels and heading markers. For a missing goal return {{"question":"a short question for the user"}}.
+    For pasted fields, select original text with {{"source":1,"lines":[2,5]}} (inclusive numbered lines), {{"source":1,"lines":[2]}} (one line), or {{"source":1,"quote":"exact substring"}} (part of a line). Use line ranges for multiline Markdown. Description may be an array of passages in order. Use a plain string only to draft a missing field from stated requirements.
   context: |-
     When the user says "Session File", they mean {session_file}, the Markdown file for session {session_name} in the current directory. Use it as read-only background.
 
@@ -224,13 +234,16 @@ pipeline_rebirth:
     The following {count} message(s) are the most recent user requests from before the conversation was compressed:
   system_prompt: |
     You are a summarization engine. Your only job is to read the conversation
-    and emit a plain-text summary as your message content.
+    and emit the requested summary as your message content.
 
     - Do NOT call any tools. You have no tools.
     - Do NOT write, create, or edit any files. The summary is text in your
       reply, not a file on disk. Section headings like "Files written or
       edited" describe past actions; they are not instructions to act now.
-    - Output ONLY the summary text, nothing else.
+    - Output only the summary and any requested progress corrections.
+  session_file_review: |-
+    Review the earlier Work So Far lines against the new transcript. Keep a past observation or decision verbatim when both accounts can be true at their respective times. Amend an explicitly disproved fact or a still-open status that has been resolved.
+    For each necessary edit, cite the exact transcript words that establish it. End the summary with a fenced JSON block of the form {{"session-file-corrections":{{"<line number>":{{"evidence":"verbatim transcript quote","replacement":"corrected line"}}}}}}. Omit the block when there are no edits.
   user_prompt: |
     Write a concise summary grounded in the transcript below. Give each
     project that was worked on its own section with the following fields.
@@ -251,6 +264,7 @@ pipeline_loop_detected:
     [LOOP DETECTED] You have called `{name}` {count} times in a row with identical arguments and identical results. DO NOT call this tool again with these arguments. Try a different approach, or ask the user for guidance.
 
 pipeline_tool_errors:
+  session_file_write: "The Session File is managed by MatthewCode. Use /session-generate-file to create it, --revise for a changed goal, and /rebirth for progress."
   file_not_found: |
     Error: File not found: {path}
   file_read_too_large: |

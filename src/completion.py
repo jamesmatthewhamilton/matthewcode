@@ -8,6 +8,7 @@ deciding what to do with it; that decision belongs to the pipeline.
 from dataclasses import dataclass
 
 from src.display import ThinkingDisplay
+from src.history import model_message
 
 
 @dataclass
@@ -21,7 +22,7 @@ class Completion:
 
 def generate_completion(client, messages, *, tools=None, interactive=False):
     """Collect one streamed response; leave conversation and tool execution alone."""
-    response = client.chat(messages, tools=tools, stream=True)
+    response = client.chat([model_message(m) for m in messages], tools=tools, stream=True)
     text = ""
     calls = []
     thinking = ThinkingDisplay(interactive)

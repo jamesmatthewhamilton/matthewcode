@@ -20,6 +20,14 @@ from src.session_file import refresh_session_file, restore_session_file_referenc
 
 SESSION_DIR_KEY = os.getcwd()
 UNNAMED_SESSION_LABEL = "default"
+RAW_USER_INPUT = "raw_user_input"
+
+
+def model_message(message):
+    """Keep the literal input used for ticket generation local to saved history."""
+    if RAW_USER_INPUT not in message:
+        return message
+    return {key: value for key, value in message.items() if key != RAW_USER_INPUT}
 
 
 class ReplContext:

@@ -11,10 +11,23 @@ prompt text as string literals. Those live in the registry/config: iterate
 them, or inject synthetic entries with monkeypatch.
 """
 
+from datetime import UTC, datetime
+from types import SimpleNamespace
+
 import pytest
 
 from src import commands as m
-from src import history
+from src import history, session_file
+
+
+@pytest.fixture
+def rebirth_timestamp(monkeypatch):
+    def now(tz):
+        assert tz is UTC
+        return datetime(2026, 1, 2, 3, 4, 5, tzinfo=tz)
+
+    monkeypatch.setattr(session_file, "datetime", SimpleNamespace(now=now))
+    return "2026-01-02T03:04:05Z"
 
 
 @pytest.fixture

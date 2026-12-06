@@ -20,13 +20,14 @@ from src.config import CONFIG, CONFIG_FILE, get_prompt
 from src.connections import LLMConnection, ProviderCatalog
 from src.display import (CYAN, DIM, GREEN, RED, RESET, YELLOW,
                          _tool_summary, render_markdown, show_rebirth_banner)
-from src.history import (_list_session_names, history_path, load_history, plan_file,
+from src.history import (RAW_USER_INPUT, _list_session_names, history_path, load_history, plan_file,
                          restore_history, save_history, session_vars)
 from src.pipeline import run_pipeline
 from src.project_files import PROJECT_FILE_MESSAGE_NAME
 from src.prompt import SYSTEM_PROMPT, build_prompt
 from src.rebirth import run_rebirth
 from src.session_file import SESSION_FILE_MESSAGE_NAME, refresh_session_file
+from src.session_file_generation import generate_session_file
 from src.shell import is_restricted_bash, tool_bash_run
 from src.tabcompletion import build_slash_completer
 from src.tools import _ask_yes_no, confirm_tool
@@ -36,18 +37,22 @@ PIPELINE_NEXT = "pipeline_next"
 UNCHECKED_STEP_RE = re.compile(r"^[ \t]*[-*] \[ \]", re.M)
 INLINE_CMD_RE = re.compile(r"!`([^`\n]+)`")
 
-def handle_input(user_input, ctx, *, interactive):
+def handle_input(user_input, ctx, *, interactive, raw_user_input=None):
     """Process one line of input: run a !command, dispatch a /command, or run an
     agent turn. The one path shared by the interactive REPL and the one-shot
     --prompt mode."""
     ctx.exit_code = 0
-    if try_run_bang_command(user_input, ctx, interactive=interactive):
+    if try_run_bang_command(user_input.lstrip(), ctx, interactive=interactive):
         return
-    if try_dispatch_command(user_input, ctx):
+    if try_dispatch_command(user_input.lstrip(), ctx):
         return
     content = build_prompt(user_input, ctx,
                            expand_commands=partial(expand_inline_commands, interactive=interactive))
-    ctx.messages.append({"role": "user", "content": content})
+    source = user_input if raw_user_input is None else raw_user_input
+    message = {"role": "user", "content": content}
+    if source != content:
+        message[RAW_USER_INPUT] = source
+    ctx.messages.append(message)
     run_pipeline(ctx, interactive=interactive)
 
 
@@ -68,6 +73,7 @@ class Command:
     is_flag: bool = True                   # shows in --help as --<token> and usable as a flag
     needs_client: bool = False             # one-shot flag runs AFTER provider/client setup
     one_shot: bool = False                 # flag runs run(ctx,"") once, then exits
+    literal_arg: bool = False              # preserve the whitespace in a pasted argument
 
     def __post_init__(self):
         # Footgun guard: `("session")` is a *string*, not a tuple (missing comma) —
@@ -287,6 +293,13 @@ def cmd_rebirth(ctx, arg):
         _command_error(ctx, f"Rebirth failed: {e}")
 
 
+def cmd_session_generate_file(ctx, arg):
+    try:
+        print(generate_session_file(ctx, arg))
+    except Exception as error:
+        _command_error(ctx, str(error))
+
+
 def _alias_spec(token):
     """(help, prompt) for config.yaml aliases.<token>. A value is either the
     prompt string itself, or a mapping with `prompt` and an optional `help`."""
@@ -302,7 +315,7 @@ def _dispatch_prompt(ctx, prompt, arg=""):
     configured prompt, then run it through the one shared input path."""
     if arg:
         prompt = f"{prompt}\n\n{arg}"
-    handle_input(prompt, ctx, interactive=ctx.interactive)
+    handle_input(prompt, ctx, interactive=ctx.interactive, raw_user_input=arg)
 
 
 def _prompt_command(token):
@@ -401,6 +414,10 @@ COMMANDS = [
             help="Compress the conversation and record progress in the Markdown session file if it exists.",
             run=cmd_rebirth,
             is_flag=False),
+    Command(flag_command=("session-generate-file",),
+            help="Create the named Session File from a pasted ticket or this conversation. Use --revise for a changed goal.",
+            arghint="[ticket text | --revise <changed goal>]",
+            run=cmd_session_generate_file, is_flag=False, literal_arg=True),
     Command(flag_command=("plan",),
             help="Show the session's plan (TODO_<session>.md). With <arg>, create or revise it as a checkbox to-do list.",
             run=cmd_plan,
@@ -489,13 +506,14 @@ def try_dispatch_command(user_input, ctx):
     True; otherwise return False. This is the ONE dispatch path, shared by the
     interactive REPL and the one-shot --prompt mode — so every command is reachable
     from both, with no per-mode or per-command special-casing to maintain."""
-    if not user_input.startswith("/"):
+    match = re.match(r"/(\S+)(?:\r\n|\s)?", user_input)
+    if not match:
         return False
-    head, _, raw_arg = user_input[1:].partition(" ")
-    cmd = COMMAND_BY_TOKEN.get(head)
+    cmd = COMMAND_BY_TOKEN.get(match[1])
     if cmd is None:
         return False
-    cmd.run(ctx, raw_arg.strip())
+    raw_arg = user_input[match.end():]
+    cmd.run(ctx, raw_arg if cmd.literal_arg else raw_arg.strip())
     return True
 
 
@@ -560,7 +578,7 @@ def try_run_bang_command(user_input, ctx, *, interactive):
         return False
     out = run_prompt_command(cmd, interactive=interactive)
     print(out)
-    ctx.messages.append({"role": "user",
+    ctx.messages.append({"role": "user", RAW_USER_INPUT: "",
                          "content": get_prompt("pipeline_bang_command", "user_prompt",
                                                command=cmd, output=out)})
     save_history(ctx.messages, ctx.history_file)
