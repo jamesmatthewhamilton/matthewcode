@@ -16,17 +16,17 @@ import sys
 from rich.markdown import Markdown
 
 from src import connections
-from src.completion import generate_completion
-from src.config import CONFIG, CONFIG_FILE
+from src.config import CONFIG, CONFIG_FILE, get_prompt
 from src.connections import LLMConnection, ProviderCatalog
 from src.display import (CYAN, DIM, GREEN, RED, RESET, YELLOW,
-                         _terminal_width, _tool_summary, render_markdown)
+                         _tool_summary, render_markdown, show_rebirth_banner)
 from src.history import (_list_session_names, history_path, load_history, plan_file,
-                         restore_history, sanitize_messages, save_history, session_vars)
+                         restore_history, save_history, session_vars)
 from src.pipeline import run_pipeline
-from src.prompt import SYSTEM_PROMPT, build_prompt, get_prompt
-from src.session_file import (SESSION_FILE_MESSAGE_NAME, refresh_session_file,
-                              session_file_message, session_file_summary_request)
+from src.project_files import PROJECT_FILE_MESSAGE_NAME
+from src.prompt import SYSTEM_PROMPT, build_prompt
+from src.rebirth import run_rebirth
+from src.session_file import SESSION_FILE_MESSAGE_NAME, refresh_session_file
 from src.shell import is_restricted_bash, tool_bash_run
 from src.tabcompletion import build_slash_completer
 from src.tools import _ask_yes_no, confirm_tool
@@ -211,9 +211,19 @@ def cmd_name(ctx, arg):
         if not _ask_yes_no(f"{YELLOW}Session '{new_name}' exists. Overwrite? [y/N] ", default_yes=False):
             print(f"{DIM}Cancelled.{RESET}")
             return
+    messages = ctx.messages
+    if new_name != ctx.session_name:
+        file_context_names = (PROJECT_FILE_MESSAGE_NAME, SESSION_FILE_MESSAGE_NAME)
+        has_history = any(m.get("name") not in file_context_names for m in messages[1:])
+        try:
+            messages = refresh_session_file(messages, new_name, renamed=has_history)
+        except (OSError, UnicodeError) as error:
+            print(f"Could not read session file {new_name}.md: {error}", file=sys.stderr)
+            messages = [m for m in messages if m.get("name") != SESSION_FILE_MESSAGE_NAME]
+    save_history(messages, new_history_file)
     ctx.session_name = new_name
     ctx.history_file = new_history_file
-    save_history(ctx.messages, ctx.history_file)
+    ctx.messages = messages
     print(f"{DIM}Session saved as '{ctx.session_name}'{RESET}")
 
 
@@ -261,52 +271,15 @@ def cmd_provider(ctx, arg):
 
 
 def cmd_rebirth(ctx, arg):
-    recent_msgs = [msg for msg in ctx.messages[1:]
-                   if msg["role"] != "system" and msg.get("name") != SESSION_FILE_MESSAGE_NAME]
+    old_count, old_tokens = len(ctx.messages), ctx.ctx_tokens
     try:
-        if len(recent_msgs) < 2:
-            refreshed = refresh_session_file(ctx.messages, ctx.session_name)
-            if refreshed != ctx.messages:
-                save_history(refreshed, ctx.history_file)
-                ctx.messages = refreshed
+        summary_text = run_rebirth(ctx, on_summarize=show_rebirth_banner)
+        if summary_text is None:
             print(f"{DIM}Nothing to compress.{RESET}")
             return
-        RED_BG = "\033[41;30m"
-        rebirth_text = " Now I must destroy myself to be born again anew... 🧎 "
-        visible_len = len(rebirth_text) + 1   # emoji takes 2 columns
-        dash_len = _terminal_width() - visible_len
-        print(RED_BG + rebirth_text + RESET + RED + "—" * max(dash_len, 0) + RESET)
-        old_count = len(ctx.messages)
-        old_tokens = ctx.ctx_tokens
-
-        summarize_messages = [{"role": "system", "content": get_prompt("pipeline_rebirth", "system_prompt")}]
-        request = session_file_summary_request(ctx.session_name, recent_msgs)
-        if request is None:
-            summarize_messages.extend(ctx.messages[1:])
-            request = {"role": "user", "content": get_prompt("pipeline_rebirth", "user_prompt")}
-        summarize_messages.append(request)
-        response = generate_completion(ctx.client, summarize_messages)
-        summary_text = response.text.strip()
-
         if not summary_text:
             _command_error(ctx, "Failed to generate summary.")
             return
-
-        num_kept = CONFIG.get("pipeline_rebirth", {}).get("num_messages_kept", 5)
-        recent_msgs = recent_msgs[-num_kept:] if num_kept > 0 else []
-        # Drop leading orphan tool results so the window starts on a clean boundary.
-        while recent_msgs and recent_msgs[0].get("role") == "tool":
-            recent_msgs.pop(0)
-        with session_file_message(ctx.session_name, summary=summary_text) as snapshot:
-            messages = [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                snapshot or {"role": "system", "content": f"Previous conversation summary:\n{summary_text}"},
-                {"role": "system", "content": f"The following {len(recent_msgs)} message(s) are the most recent user requests from before the conversation was compressed:"},
-            ] + recent_msgs
-            messages = sanitize_messages(messages)
-            save_history(messages, ctx.history_file)
-        ctx.messages = messages
-        ctx.ctx_tokens = 0
         print(f"{DIM}Rebirth complete: {old_count} messages → {len(ctx.messages)}, "
               f"{old_tokens} tokens → {len(summary_text)} chars{RESET}")
         render_markdown(summary_text)

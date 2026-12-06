@@ -15,6 +15,7 @@ import tempfile
 
 from src.config import HISTORY_DIR
 from src.display import DIM, RESET
+from src.project_files import read_project_files, split_project_files
 from src.session_file import refresh_session_file, restore_session_file_reference, session_file_path
 
 SESSION_DIR_KEY = os.getcwd()
@@ -110,15 +111,16 @@ def restore_history(history_file, system_prompt, *, session_name=None, resume_pr
     messages = load_history(history_file)
     if messages:
         messages = [restore_session_file_reference(m, session_name) for m in sanitize_messages(messages)]
-    if not messages:
-        messages = [{"role": "system", "content": system_prompt}]
-    if len(messages) == 1 and messages[0]["role"] == "system":
+    conversation, project_files = split_project_files(messages)
+    if not conversation:
+        conversation = [{"role": "system", "content": system_prompt}]
+    if len(conversation) == 1 and conversation[0]["role"] == "system":
         try:
-            return refresh_session_file(messages, session_name)
+            conversation = refresh_session_file(conversation, session_name)
         except (OSError, UnicodeError) as error:
             print(f"Could not read session file {session_name}.md: {error}", file=sys.stderr)
-        return messages
-    if resume_prompt and messages[-1]["role"] != "user":
+        return [*conversation, *(project_files or read_project_files())]
+    if resume_prompt and conversation[-1]["role"] != "user":
         messages.append({"role": "system", "content": resume_prompt})
     return messages
 

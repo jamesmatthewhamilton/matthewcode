@@ -77,6 +77,7 @@ def test_piped_prompt_uses_completion_and_saves_session(tmp_path, monkeypatch, c
 @pytest.mark.parametrize("mode", ["startup", "interactive"])
 @pytest.mark.parametrize("saved", [[], [{"content": "missing role"}]])
 def test_history_repair_restores_system_prompt(mode, saved, tmp_path, monkeypatch, make_ctx):
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(history, "HISTORY_DIR", str(tmp_path))
     monkeypatch.setattr(matthewcode, "HISTORY_DIR", str(tmp_path))
     name = "zz-restored-session"

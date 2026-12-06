@@ -16,10 +16,10 @@ from prompt_toolkit.history import FileHistory
 from prompt_toolkit.shortcuts import CompleteStyle
 
 from src import commands, connections
-from src.config import HISTORY_DIR
+from src.config import HISTORY_DIR, get_prompt
 from src.display import DIM, RED, RESET, console, _terminal_width, render_terminal_bar, show_splash
 from src.history import ReplContext, load_history, restore_history, save_history, history_path
-from src.prompt import SYSTEM_PROMPT, get_prompt
+from src.prompt import SYSTEM_PROMPT
 
 
 def main(argv=None):

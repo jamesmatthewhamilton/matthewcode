@@ -173,6 +173,12 @@ def _terminal_width(default=80):
         return default
 
 
+def show_rebirth_banner():
+    text = " Now I must destroy myself to be born again anew... 🧎 "
+    width = len(text) + 1  # The emoji occupies two terminal columns.
+    print("\033[41;30m" + text + RESET + RED + "—" * max(_terminal_width() - width, 0) + RESET)
+
+
 def _colorize(text, color, counter):
     """Colour `text` with `color` — an ANSI SGR code (e.g. "36"), or one of:
     "RAINBOW"        — each char the next colour in _TERMINAL_BAR_RAINBOW, advancing

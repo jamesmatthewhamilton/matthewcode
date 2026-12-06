@@ -14,9 +14,8 @@ import os
 import re
 import time
 
-from src.config import CONFIG
+from src.config import CONFIG, get_prompt
 from src.display import BOLD, DIM, GREEN, RED, RESET, YELLOW, _log_tool_call
-from src.prompt import get_prompt
 from src.shell import _as_bool, is_restricted_bash, needs_tty, tool_bash_run
 
 def execute_tool_calls(calls, ctx, detector, *, interactive, assistant_content):

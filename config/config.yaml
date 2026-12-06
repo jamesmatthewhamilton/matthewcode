@@ -14,6 +14,11 @@
 # ==============================================================================
 
 auto_approve: false
+# Match filenames in the working directory on fresh sessions and /rebirth.
+# Patterns run in list order, with matches sorted by name. Use [] to disable.
+Always_Read_Files:
+  - "README*"
+  - "DEVELOPER*"
 max_iterations: 100
 max_bash_output: 12000
 # bash_run output is trimmed by exit status. Exit 0: keep only the last
@@ -117,7 +122,8 @@ pipeline_main:
     Rules:
     - Rule Override: Any rule below may be overridden when the user explicitly requests a different approach
     - When an author name is needed always use: 'Matthew Hamilton'
-    - NEVER create document files, except for the 'Session File'
+    - "Session File" means the existing <session-name>.md file in the current directory. If it is missing, the session has no Session File.
+    - NEVER create document files. MatthewCode records progress in an existing Session File during /rebirth.
     - ALWAYS read a file before editing it
     - Search narrowly: give file_grep/file_find a specific path and pattern, and read large files in line ranges, never whole
     - NEVER delete files
@@ -197,18 +203,25 @@ pipeline_session_resume:
     The user has returned to this session. Wait for their next message.
     Do not continue any previous task unless they explicitly ask you to.
 
+pipeline_project_files:
+  context: |-
+    Project reference from {filename}
+
+    {contents}
+
 pipeline_session_file:
   context: |-
     When the user says "Session File", they mean {session_file}, the Markdown file for session {session_name} in the current directory. Use it as read-only background.
 
     {session_file_contents}
-  summary_prompt: |-
-    Summarize this transcript in a short progress note for the Session File, {session_file}. Record the actual questions and answers, confirmed work, and open items. Preserve exact results.
-
-    {transcript}
 
 pipeline_rebirth:
   num_messages_kept: 4
+  summary_context: |-
+    Previous conversation summary:
+    {summary}
+  recent_context: |-
+    The following {count} message(s) are the most recent user requests from before the conversation was compressed:
   system_prompt: |
     You are a summarization engine. Your only job is to read the conversation
     and emit a plain-text summary as your message content.
@@ -219,26 +232,18 @@ pipeline_rebirth:
       edited" describe past actions; they are not instructions to act now.
     - Output ONLY the summary text, nothing else.
   user_prompt: |
-    Summarize this conversation organized by project. For each project
-    directory that was worked on, write a text section with this format:
+    Write a concise summary grounded in the transcript below. Give each
+    project that was worked on its own section with the following fields.
 
-    Summary: Brief description of the project and what was accomplished.
-    Build: Step-by-step commands to build this project from scratch. If not yet determined, write "Not yet determined."
+    Summary: Briefly record what the user asked, the answer, confirmed work, and exact results.
+    Build: Give the confirmed steps to build the project from scratch. If unknown, write "Not yet determined."
     Decisions: Key decisions, preferences, or constraints the user stated.
     Errors: Any errors encountered and how they were resolved.
-    In progress: Current task if unfinished.
-    Files written or edited:
-      - ./hello.cpp — C++ hello world program. Created from scratch.
-      - ./GNUmakefile — build config. Edited to switch from g++ to clang++.
-      - ../other-project/config.py — external file. Modified configuration.
+    In progress: Unfinished work and open questions.
+    Files written or edited: List only files actually changed and describe each change.
+    Use paths relative to the project root ({project_root}).
 
-    Use relative paths from the project root ({project_root}) for all files.
-    Files in the current project: ./file.py
-    Files outside project: ../other-project/file.py
-    Only list files that were written or edited, not every file that was read.
-    Include ALL projects that were worked on, each as its own section.
-
-    Output ONLY the summary, no preamble.
+    The conversation follows as JSON lines.
 
 pipeline_loop_detected:
   message: |

@@ -17,8 +17,7 @@ import subprocess
 import termios
 import time
 
-from src.config import CONFIG, HISTORY_DIR
-from src.prompt import get_prompt
+from src.config import CONFIG, HISTORY_DIR, get_prompt
 
 MAX_BASH_OUTPUT = CONFIG.get("max_bash_output", 30_000)
 

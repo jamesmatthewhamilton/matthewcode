@@ -2,12 +2,11 @@
 
 from contextlib import contextmanager
 import fcntl
-import json
 from pathlib import Path
 
 from markdown_it import MarkdownIt
 
-from src.config import CONFIG
+from src.config import get_prompt
 
 
 WORK_HEADING = "## Work So Far:"
@@ -50,8 +49,10 @@ def _summary_insertion(lines, summary):
 
 
 def _message(session_name, session_file, contents):
-    content = CONFIG["pipeline_session_file"]["context"].format(
-        session_name=session_name, session_file=session_file.name, session_file_contents=contents)
+    content = get_prompt(
+        "pipeline_session_file", "context", session_name=session_name,
+        session_file=session_file.name, session_file_contents=contents,
+    )
     return {"role": "user", "name": SESSION_FILE_MESSAGE_NAME, "content": content}
 
 
@@ -83,21 +84,16 @@ def session_file_path(session_name):
     return path if path.is_file() else None
 
 
-def session_file_summary_request(session_name, dialogue):
-    """Give the summarizer the work transcript, including tool calls and their results."""
-    session_file = session_file_path(session_name)
-    if session_file is None:
-        return None
-    transcript = "\n".join(json.dumps(message, ensure_ascii=False) for message in dialogue)
-    content = CONFIG["pipeline_session_file"]["summary_prompt"].format(
-        session_name=session_name, session_file=session_file.name, transcript=transcript)
-    return {"role": "user", "content": content}
-
-
-def refresh_session_file(messages, session_name):
-    """Refresh the session file snapshot immediately after the system prompt."""
+def refresh_session_file(messages, session_name, *, renamed=False):
+    """Refresh the file snapshot, or just rebind its name when renaming live work."""
+    messages = [m for m in messages if m.get("name") != SESSION_FILE_MESSAGE_NAME]
+    if renamed and len(messages) > 1:
+        # Keep the work turns and point at the new file. Rebirth will load its contents.
+        session_file = session_file_path(session_name)
+        if session_file is not None:
+            messages.insert(1, _message(session_name, session_file, ""))
+        return messages
     with session_file_message(session_name) as snapshot:
-        messages = [m for m in messages if m.get("name") != SESSION_FILE_MESSAGE_NAME]
         if snapshot is not None:
             messages.insert(1, snapshot)
         return messages

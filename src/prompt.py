@@ -5,26 +5,12 @@ caller so this module never executes commands or connects to a model itself.
 Conversation history is passed separately to the completion step.
 """
 
-import os
 import re
 
-from src.config import CONFIG
+from src.config import CONFIG, get_prompt
 from src.history import session_vars
 
-PROMPT_VARS = {
-    "home_dir": os.path.expanduser("~"),
-    "working_dir": os.getcwd(),
-    "project_root": os.getcwd(),
-}
 SNIPPET_RE = re.compile(r"\{\{(\w+)\}\}")
-
-def get_prompt(pipeline: str, prompt_type: str, **extra_vars) -> str:
-    """Get a prompt from config. pipeline='pipeline_main', prompt_type='system_prompt'."""
-    template = CONFIG.get(pipeline, {}).get(prompt_type, "")
-    if not template:
-        raise ValueError(f"Missing prompt: {pipeline}.{prompt_type} not found in config.yaml")
-    all_vars = {**PROMPT_VARS, **extra_vars}
-    return template.format(**all_vars)
 
 
 def _substitute(text, values):

@@ -7,7 +7,7 @@ from unittest.mock import Mock
 import pytest
 
 import matthewcode
-from src import commands, history, pipeline, prompt
+from src import commands, config, history, pipeline, prompt, rebirth
 from src.completion import Completion
 from src.session_file import SESSION_FILE_MESSAGE_NAME, WORK_HEADING, session_file_message
 
@@ -69,7 +69,7 @@ def test_new_session_reads_session_file_once_without_a_model_call(project, monke
     assert snapshots(ctx) == [snapshot]
 
 
-def test_reference_follows_session_switch_and_rename(project):
+def test_reference_follows_session_switch_and_rename(project, monkeypatch):
     reference = "{{" + SESSION_FILE_MESSAGE_NAME + "}}"
     for name in ("1234", "release candidate", "5678"):
         (project / f"{name}.md").write_text(f"Instructions for {name}.")
@@ -77,10 +77,45 @@ def test_reference_follows_session_switch_and_rename(project):
     assert prompt.expand_snippets(reference, ctx) == "1234.md"
     commands.cmd_session(ctx, "release candidate")
     assert prompt.expand_snippets(reference, ctx) == "release candidate.md"
+    add_turn(ctx)
+    monkeypatch.setattr("src.session_file.session_file_message", Mock(side_effect=AssertionError("reread")))
     commands.cmd_name(ctx, "5678")
     assert prompt.expand_snippets(reference, ctx) == "5678.md"
+    (reference_message,) = snapshots(ctx)
+    assert '"Session File"' in reference_message and "5678.md" in reference_message
+    assert "release candidate.md" not in reference_message and "Instructions for " not in reference_message
     assert ctx.history_file == history.history_path("5678")
     assert (project / "5678.md").read_text() == "Instructions for 5678."
+
+
+def test_session_file_reference_keeps_punctuation_in_the_filename_literal(project, monkeypatch):
+    name = "release!`literal`"
+    session_file = project / f"{name}.md"
+    session_file.write_text("Release notes.")
+    ctx = open_session(name)
+    run_command = Mock()
+    monkeypatch.setattr(commands, "run_prompt_command", run_command)
+    monkeypatch.setattr(pipeline, "generate_completion", Mock(return_value=Completion("Done.", [], 1)))
+    reference = "{{" + SESSION_FILE_MESSAGE_NAME + "}}"
+    commands.handle_input(f"Check {reference}.", ctx, interactive=False)
+    assert ctx.messages[-2]["content"].strip() == f"Check {session_file.name}."
+    run_command.assert_not_called()
+
+
+@pytest.mark.parametrize("contents,readable", [(b"Existing session notes.", True), (b"Invalid Markdown: \xff", False)])
+def test_naming_an_empty_session_with_an_existing_file(project, contents, readable):
+    session_file = project / "1234.md"
+    session_file.write_bytes(contents)
+    ctx = open_session(None)
+    commands.cmd_name(ctx, "1234")
+    assert ctx.session_name == "1234"
+    if readable:
+        (snapshot,) = snapshots(ctx)
+        assert snapshot.endswith(contents.decode())
+    else:
+        assert not snapshots(ctx)
+    assert history.load_history(ctx.history_file) == ctx.messages
+    assert session_file.read_bytes() == contents
 
 
 @pytest.mark.parametrize("marker,introduction", [
@@ -103,7 +138,7 @@ def test_legacy_snapshot_resumes_once_and_is_replaced_on_rebirth(project, monkey
     assert '"Session File"' in header and session_file.name in header
     assert contents == cached
     generate = Mock(return_value=SimpleNamespace(text="The build passed."))
-    monkeypatch.setattr(commands, "generate_completion", generate)
+    monkeypatch.setattr(rebirth, "generate_completion", generate)
     commands.cmd_rebirth(ctx, "")
 
     assert cached not in generate.call_args.args[1][-1]["content"]
@@ -123,6 +158,9 @@ def test_session_with_only_an_initial_system_message_is_fresh(project):
 
 @pytest.mark.parametrize("name", ["1234", None])
 def test_absent_or_unnamed_session_file_uses_normal_rebirth(project, monkeypatch, name):
+    settings = config.CONFIG["pipeline_rebirth"]
+    monkeypatch.setitem(settings, "summary_context", "Handoff [{summary}]")
+    monkeypatch.setitem(settings, "recent_context", "Retained [{count}]")
     other = project / "default.md"
     other.write_text("unrelated")
     ctx = open_session(name)
@@ -133,13 +171,74 @@ def test_absent_or_unnamed_session_file_uses_normal_rebirth(project, monkeypatch
     add_turn(ctx)
     summary = "The build passed."
     generate = Mock(return_value=SimpleNamespace(text=summary))
-    monkeypatch.setattr(commands, "generate_completion", generate)
+    monkeypatch.setattr(rebirth, "generate_completion", generate)
     commands.cmd_rebirth(ctx, "")
     generate.assert_called_once()
     assert not snapshots(ctx)
-    assert ctx.messages[1]["role"] == "system" and summary in ctx.messages[1]["content"]
+    assert ctx.messages[1] == {"role": "system", "content": f"Handoff [{summary}]"}
+    assert ctx.messages[2] == {"role": "system", "content": "Retained [2]"}
     assert list(project.glob("*.md")) == [other]
     assert other.read_text() == "unrelated"
+
+
+def test_rebirth_uses_one_configured_prompt_for_history_and_session_file(project, monkeypatch):
+    instructions = "Record the observed test result."
+    monkeypatch.setitem(config.CONFIG["pipeline_rebirth"], "user_prompt", instructions)
+    summary = "47 tests passed."
+    generate = Mock(return_value=SimpleNamespace(text=summary))
+    monkeypatch.setattr(rebirth, "generate_completion", generate)
+    session_file = project / "1234.md"
+    human_text = "# Ticket\n\nHuman-owned requirements.\n"
+    session_file.write_text(human_text)
+    tool_call = {"id": "t", "type": "function",
+                 "function": {"name": "bash_run", "arguments": {"command": "pytest"}}}
+    for name in ("history-only", "1234"):
+        ctx = open_session(name)
+        ctx.messages.extend([
+            {"role": "user", "content": "Run the tests."},
+            {"role": "assistant", "content": "", "tool_calls": [tool_call]},
+            {"role": "tool", "tool_call_id": "t", "content": "47 passed"},
+            {"role": "assistant", "content": "All tests passed."},
+            {"role": "system", "content": "Session resume instructions."},
+        ])
+        commands.cmd_rebirth(ctx, "")
+        assert ctx.exit_code == 0
+        assert summary in ctx.messages[1]["content"]
+
+    assert generate.call_count == 2
+    history_call, file_call = generate.call_args_list
+    assert history_call.args[1] == file_call.args[1]
+    assert all(call.kwargs.get("tools") is None for call in generate.call_args_list)
+    system, request = file_call.args[1]
+    assert system == {"role": "system", "content": config.get_prompt("pipeline_rebirth", "system_prompt")}
+    assert request["role"] == "user" and request["content"].startswith(instructions)
+    assert "47 passed" in request["content"] and "bash_run" in request["content"]
+    assert "Session resume instructions." not in request["content"]
+    assert "Human-owned requirements." not in request["content"]
+    assert session_file.read_text() == f"{human_text}\n{WORK_HEADING}\n\n> {summary}\n"
+    assert not (project / "history-only.md").exists()
+
+
+@pytest.mark.parametrize("add_session_file", [False, True])
+def test_rebirth_carries_forward_a_previous_history_summary(project, monkeypatch, add_session_file):
+    (project / "README.md").write_text("Project reference outside the conversation.")
+    monkeypatch.setitem(config.CONFIG["pipeline_rebirth"], "num_messages_kept", 0)
+    prior = "The first milestone was approved."
+    generate = Mock(side_effect=[SimpleNamespace(text=prior),
+                                 SimpleNamespace(text="Both milestones are approved.")])
+    monkeypatch.setattr(rebirth, "generate_completion", generate)
+    ctx = open_session()
+    add_turn(ctx)
+    commands.cmd_rebirth(ctx, "")
+    if add_session_file:
+        (project / "1234.md").write_text("# Milestones\n")
+    ctx = open_session()
+    ctx.messages.extend([{"role": "user", "content": "Approve the second milestone."},
+                         {"role": "assistant", "content": "Approved."}])
+    commands.cmd_rebirth(ctx, "")
+    request = generate.call_args.args[1][-1]["content"]
+    assert prior in request and "Approve the second milestone." in request
+    assert "Project reference outside the conversation." not in request
 
 
 def test_rebirth_uses_current_session_file_and_appends_each_summary_once(project, monkeypatch):
@@ -158,7 +257,7 @@ def test_rebirth_uses_current_session_file_and_appends_each_summary_once(project
         return SimpleNamespace(text=next(summaries))
 
     generate = Mock(side_effect=summarize)
-    monkeypatch.setattr(commands, "generate_completion", generate)
+    monkeypatch.setattr(rebirth, "generate_completion", generate)
     commands.cmd_rebirth(ctx, "")
     system, request = generate.call_args.args[1]
     assert system["role"] == "system" and request["role"] == "user"
@@ -203,7 +302,7 @@ def test_rebirth_picks_up_session_file_added_after_start(project, monkeypatch, h
     session_file = project / "1234.md"
     session_file.write_text("A new session file.")
     generate = Mock(return_value=SimpleNamespace(text="Build passed."))
-    monkeypatch.setattr(commands, "generate_completion", generate)
+    monkeypatch.setattr(rebirth, "generate_completion", generate)
     commands.cmd_rebirth(ctx, "")
     assert generate.call_count == int(has_turn)
     assert (WORK_HEADING in session_file.read_text()) == has_turn
@@ -221,7 +320,7 @@ def test_session_file_removed_during_rebirth_stays_absent(project, monkeypatch):
         session_file.unlink()
         return SimpleNamespace(text="Saved in session history.")
 
-    monkeypatch.setattr(commands, "generate_completion", summarize)
+    monkeypatch.setattr(rebirth, "generate_completion", summarize)
     commands.cmd_rebirth(ctx, "")
     assert not session_file.exists() and not snapshots(ctx)
     assert "Saved in session history." in ctx.messages[1]["content"]
@@ -247,7 +346,7 @@ def test_failed_or_empty_rebirth_preserves_session_file_and_history(project, mon
             stream.write("[")
             raise OSError("disk full")
         monkeypatch.setattr(history.json, "dump", fail_mid_write)
-    monkeypatch.setattr(commands, "generate_completion", generate)
+    monkeypatch.setattr(rebirth, "generate_completion", generate)
     commands.cmd_rebirth(ctx, "")
     assert generate.call_count == (failure != "nothing")
     assert ctx.exit_code == (failure != "nothing")

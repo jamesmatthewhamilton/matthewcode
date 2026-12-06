@@ -12,6 +12,12 @@ HISTORY_DIR = os.path.expanduser("~/.matthewcode")
 CONFIG_FILE = os.path.join(SCRIPT_DIR, "config", "config.yaml")
 QUOTES_FILE = os.path.join(SCRIPT_DIR, "config", "quotes.json")
 THINKING_FILE = os.path.join(SCRIPT_DIR, "config", "thinking.json")
+PROMPT_VARS = {
+    "home_dir": os.path.expanduser("~"),
+    "working_dir": os.getcwd(),
+    "project_root": os.getcwd(),
+}
+
 
 def load_config() -> dict:
     """Read application settings from config/config.yaml."""
@@ -24,3 +30,12 @@ def load_config() -> dict:
 
 
 CONFIG = load_config()
+
+
+def get_prompt(pipeline: str, prompt_type: str, **extra_vars) -> str:
+    """Render a configured template with project paths and caller-supplied values."""
+    template = CONFIG.get(pipeline, {}).get(prompt_type, "")
+    if not template:
+        raise ValueError(f"Missing prompt: {pipeline}.{prompt_type} not found in config.yaml")
+    values = {**PROMPT_VARS, **extra_vars}
+    return template.format(**values)

@@ -14,7 +14,7 @@ import urllib.request
 
 import yaml
 
-from src.config import CONFIG, CONFIG_FILE, SCRIPT_DIR
+from src.config import CONFIG, CONFIG_FILE, SCRIPT_DIR, get_prompt
 
 # Support running the repository directly without installing its submodules.
 for path in (
@@ -30,7 +30,6 @@ from llm_connections.config import load_providers as read_providers
 def load_providers(provider_name=None):
     """Load the app's configured providers after CLI arguments are known."""
     from src.display import console
-    from src.prompt import get_prompt
 
     def status(key, **fields):
         console.print(get_prompt("pipeline_status", key, **fields))
