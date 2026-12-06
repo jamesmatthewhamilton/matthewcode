@@ -137,6 +137,8 @@ def run_interactive(ctx):
         commands.handle_input(text, ctx, interactive=True)
         if ctx.should_exit:
             break
+        if sys.stdin.isatty() and sys.stdout.isatty():
+            ctx.console.bell()
 
 
 if __name__ == "__main__":

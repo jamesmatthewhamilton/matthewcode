@@ -74,6 +74,31 @@ def test_piped_prompt_uses_completion_and_saves_session(tmp_path, monkeypatch, c
     assert capsys.readouterr().out == Response.text + "\n"
 
 
+@pytest.mark.parametrize("input_tty,output_tty", [(True, True), (True, False), (False, True)])
+def test_bell_when_ready_for_next_input(input_tty, output_tty, tmp_path, monkeypatch,
+                                        make_ctx, make_command, capsys):
+    monkeypatch.setattr(matthewcode, "HISTORY_DIR", str(tmp_path))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: input_tty)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: output_tty)
+    monkeypatch.setenv("TERM", "xterm-256color")
+    command, calls = make_command()
+    quit_command = next(c for c in commands.COMMANDS if c.run is commands.cmd_exit)
+    inputs = iter(["", f"/{command.flag_command[0]}", f"/{quit_command.flag_command[0]}"])
+    bells_before_prompt = []
+
+    def read_input(*args, **kwargs):
+        bells_before_prompt.append(capsys.readouterr().out.count("\a"))
+        return next(inputs)
+
+    monkeypatch.setattr(matthewcode, "pt_prompt", read_input)
+    ctx = make_ctx(console=matthewcode.console)
+    matthewcode.run_interactive(ctx)
+
+    assert calls == [(ctx, "")]
+    assert bells_before_prompt == [0, 0, int(input_tty and output_tty)]
+    assert "\a" not in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("mode", ["startup", "interactive"])
 @pytest.mark.parametrize("saved", [[], [{"content": "missing role"}]])
 def test_history_repair_restores_system_prompt(mode, saved, tmp_path, monkeypatch, make_ctx):
