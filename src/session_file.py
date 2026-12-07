@@ -5,7 +5,6 @@ from datetime import UTC, datetime
 import fcntl
 import os
 from pathlib import Path
-import re
 from tempfile import TemporaryDirectory
 
 from markdown_it import MarkdownIt
@@ -15,10 +14,6 @@ from src.config import get_prompt
 
 WORK_HEADING = "## Work So Far:"
 SESSION_FILE_MESSAGE_NAME = "session_file"
-
-
-def session_file_timestamp():
-    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _headings(lines):
@@ -34,65 +29,28 @@ def _headings(lines):
             yield token.tag, tokens[index + 1].content, start + token.map[0], start + token.map[1]
 
 
-def _progress_section(lines):
-    """Locate the body of the first top-level progress section."""
-    body = None
-    for tag, name, start, end in _headings(lines):
-        if body is not None:
-            return slice(body, start)
-        if tag == "h2" and name == WORK_HEADING[3:]:
-            body = end
-    return slice(body, len(lines)) if body is not None else None
+def _summary_update(lines, summary):
+    """Append to the progress section, preserving any human sections after it."""
+    has_section = False
+    end = len(lines)
+    for tag, name, start, _ in _headings(lines):
+        if has_section:
+            end = start
+            break
+        has_section = tag == "h2" and name == WORK_HEADING[3:]
 
-
-def _progress_lines(body):
-    """Index previous quote lines together with the UTC heading they belong to."""
-    notes = {}
-    timestamp = None
-    tokens = MarkdownIt("commonmark").parse("".join(body))
-    for position, token in enumerate(tokens):
-        if token.level:
-            continue
-        if token.type == "heading_open" and token.tag == "h3":
-            heading = tokens[position + 1].content
-            timestamp = heading if re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", heading) else None
-        elif token.type == "blockquote_open":
-            for index in range(*token.map):
-                line = body[index].rstrip("\r\n")
-                if line.startswith("> ") and line[2:].strip():
-                    notes[index + 1] = (timestamp, line[2:])
-    return notes
-
-
-def _summary_update(lines, summary, corrections):
-    section = _progress_section(lines)
-    position = section.stop if section else len(lines)
-    start = section.start if section and corrections else position
-    original = "".join(lines[start:])
-    if corrections:
-        live = _progress_lines(lines[section]) if section else {}
-        for number, (previous, replacement) in corrections.items():
-            if number not in live or live[number] != previous:
-                raise ValueError("A progress line changed during rebirth. Retry with the current Session File.")
-            if (not isinstance(replacement, str) or not replacement.strip()
-                    or replacement.splitlines() != [replacement]):
-                raise ValueError("A Session File correction must replace one supplied line.")
-            index = start + number - 1
-            line = lines[index]
-            lines[index] = "> " + replacement + line[len(line.rstrip("\r\n")):]
-
-    ending = "".join(lines[max(0, position - 2):position])
+    before, after = "".join(lines[:end]), "".join(lines[end:])
     newline = next((line[len(line.rstrip("\r\n")):] for line in lines
                     if line.endswith(("\r", "\n"))), "\n")
     gap = ""
-    if ending and not ending.endswith(newline * 2):
-        gap = newline if ending.endswith(("\r", "\n")) else newline * 2
-    heading = "" if section else WORK_HEADING + newline * 2
+    if before and not before.endswith(newline * 2):
+        gap = newline if before.endswith(("\r", "\n")) else newline * 2
+    heading = "" if has_section else WORK_HEADING + newline * 2
+    timestamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     # Quoting keeps headings in model output inside our section.
     note = newline.join("> " + line if line else ">" for line in summary.splitlines())
-    entry = f"### {session_file_timestamp()}" + newline * 2 + note + newline
-    lines.insert(position, gap + heading + entry + (newline if position < len(lines) else ""))
-    return "".join(lines[:start]), original, "".join(lines[start:])
+    entry = gap + heading + f"### {timestamp}" + newline * 2 + note + newline
+    return before, after, entry + (newline if after else "") + after
 
 
 def _message(session_name, session_file, contents):
@@ -112,11 +70,9 @@ def restore_session_file_reference(message, session_name):
         return {**message, "name": SESSION_FILE_MESSAGE_NAME}
     session_file = Path(f"{session_name}.md")
     header, separator, contents = message["content"].partition("\n\n")
-    old_headers = (
-        f"Your session/ticket is {session_name}. Use {session_file.name} as read-only background for the user's requests.",
-        f"Your session is {session_name}. Use the session file {session_file.name} as read-only background for the user's requests.",
-    )
-    if separator and header in old_headers:
+    legacy_header = header.startswith(("Your session/ticket is ", "Your session is ",
+                                       'When the user says "Session File",'))
+    if separator and legacy_header and session_file.name in header:
         return _message(session_name, session_file, contents)
     if marker == "session_ticket":
         return _message(session_name, session_file, message["content"])
@@ -129,18 +85,6 @@ def session_file_path(session_name, *, must_exist=True):
         return None
     path = Path(f"{session_name}.md")
     return path if not must_exist or path.is_file() else None
-
-
-def is_session_file_target(session_path, path):
-    """Recognize the target of a normal file tool, including links to the ticket."""
-    if session_path is None or not isinstance(path, str):
-        return False
-    path = os.path.expanduser(path)
-    try:
-        return (os.path.realpath(path) == os.path.realpath(session_path)
-                or os.path.samefile(path, session_path))
-    except (OSError, ValueError):
-        return False
 
 
 def _goal_parts(contents):
@@ -253,43 +197,24 @@ def refresh_session_file(messages, session_name, *, renamed=False):
 
 
 @contextmanager
-def _locked_session_file(session_file, *, write=False):
+def session_file_message(session_name, *, summary=None):
+    """Read the file or append a dated summary, rolling back if saving history fails."""
+    session_file = session_file_path(session_name)
     if session_file is None:
         yield None
         return
     try:
-        stream = session_file.open("r+" if write else "r", encoding="utf-8", newline="")
+        stream = session_file.open("r" if summary is None else "r+", encoding="utf-8", newline="")
     except FileNotFoundError:
         yield None
         return
     with stream:
-        fcntl.flock(stream, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
-        yield stream
-
-
-def read_session_file_progress(session_name):
-    """Read only previous machine notes for the rebirth review."""
-    with _locked_session_file(session_file_path(session_name)) as stream:
-        if stream is None:
-            return {}
-        lines = stream.readlines()
-        section = _progress_section(lines)
-        return _progress_lines(lines[section]) if section else {}
-
-
-@contextmanager
-def session_file_message(session_name, *, summary=None, corrections=None):
-    """Commit a dated summary and its corrections together with the history snapshot."""
-    session_file = session_file_path(session_name)
-    with _locked_session_file(session_file, write=summary is not None) as stream:
-        if stream is None:
-            yield None
-            return
+        fcntl.flock(stream, fcntl.LOCK_SH if summary is None else fcntl.LOCK_EX)
         if summary is None:
             yield _message(session_name, session_file, stream.read())
             return
 
-        before, original, updated = _summary_update(stream.readlines(), summary, corrections)
+        before, original, updated = _summary_update(stream.readlines(), summary)
         offset = len(before.encode("utf-8"))
         stream.seek(offset)
         try:

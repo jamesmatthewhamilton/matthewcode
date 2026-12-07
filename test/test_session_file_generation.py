@@ -2,7 +2,6 @@
 
 import io
 import json
-import os
 import sys
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -34,15 +33,16 @@ def model_reply(monkeypatch, data):
     return generate
 
 
-@pytest.mark.parametrize("pieces", [[[3, 7]], [[3], [4], [6], [7]]])
-def test_pasted_ticket_from_stdin_is_copied_verbatim(session, monkeypatch, pieces):
+def test_noisy_ticket_paste_from_stdin_reaches_the_model_verbatim(session, monkeypatch):
     ctx, command, path = session
     body = "Preserve `{{session_name}}` and !`echo literal`.  \r\n\r\n- Detail\r\n  - More  "
-    paste = "# GH-42 Keep spacing!\r\n\r\nDescription:\r\n" + body
+    paste = ("Projects / Issues\r\nGH-42\r\nKeep spacing!\r\nEdit   Assign\r\nDescription\r\n"
+             + body + "\r\nActivity   Comments   History\r\nAssignee: Unassigned")
+    ctx.messages.append({"role": "user", "content": "An unrelated ticket from yesterday."})
+    history.save_history(ctx.messages, ctx.history_file)
     monkeypatch.setattr(sys, "stdin", io.StringIO(command + "\r\n" + paste))
     monkeypatch.setattr(connections.LLMConnection, "get", lambda name: object())
-    model = model_reply(monkeypatch, {"tag": "GH-42", "title": {"source": 1, "lines": [1, 1]},
-                                      "description": [{"source": 1, "lines": span} for span in pieces]})
+    model = model_reply(monkeypatch, {"title": "GH-42 Keep spacing!", "description": body})
     session_flag = next(c.flag_command[0] for c in commands.COMMANDS if c.run is commands.cmd_session
                         and not c.one_shot)
     prompt_flag = next(c.flag_command[0] for c in commands.COMMANDS if not c.is_command)
@@ -51,8 +51,10 @@ def test_pasted_ticket_from_stdin_is_copied_verbatim(session, monkeypatch, piece
     assert path.read_bytes() == expected.encode()
     snapshot, = [m for m in history.load_history(ctx.history_file) if m.get("name") == SESSION_FILE_MESSAGE_NAME]
     assert snapshot["content"].endswith(expected)
-    assert model.call_count == 1
-    assert json.loads(model.call_args.args[1][1]["content"])["sources"][0]["lines"]["7"] == "  - More  "
+    model.assert_called_once()
+    system, user = model.call_args.args[1]
+    assert system["role"] == "system"
+    assert user == {"role": "user", "content": paste}
 
 
 def test_from_previous_conversation_preserves_pre_expansion_input(session, monkeypatch):
@@ -70,33 +72,37 @@ def test_from_previous_conversation_preserves_pre_expansion_input(session, monke
     assert history.RAW_USER_INPUT not in sent
     ctx = matthewcode.create_context(ctx.args)
     ctx.messages.append({"role": "user", "name": "project_file", "content": "Project context only."})
-    model = model_reply(monkeypatch, {"title": "Keep template placeholders",
-                                      "description": [{"source": 1, "lines": [1]}]})
+    model = model_reply(monkeypatch, {"title": "Keep template placeholders", "description": raw})
     commands.handle_input(command, ctx, interactive=False)
     assert ctx.exit_code == 0 and raw in path.read_text()
-    sources = json.loads(model.call_args.args[1][1]["content"])["sources"]
-    assert sources == [{"source": 1, "lines": {"1": raw}}]
+    assert model.call_args.args[1][1] == {"role": "user", "content": raw}
     assert ctx.messages[1]["name"] == SESSION_FILE_MESSAGE_NAME
 
 
-def test_previous_ticket_with_separate_tag_and_inline_fields(session, monkeypatch):
+@pytest.mark.parametrize("label", ["## Description\n\n", "Description\r\n"])
+def test_previous_html_ticket_with_a_separate_issue_key(session, monkeypatch, label):
     ctx, command, path = session
-    ctx.messages.extend([{"role": "user", "content": "ISSUE-77\nTitle: Preserve  case?\nDescription: Keep cAsE."},
+    html = ("<nav>Projects / Issues</nav><a href='/browse/ISSUE-77'>ISSUE-77</a>"
+            "<h1>Preserve  case?</h1><h2>Description</h2><p>Keep cAsE.</p><button>Assign</button>")
+    ctx.messages.extend([{"role": "user", "content": html},
                          {"role": "assistant", "content": "I already changed the importer."}])
-    model_reply(monkeypatch, {"tag": "ISSUE-77", "title": {"source": 1, "lines": [2]},
-                              "description": {"source": 1, "lines": [3]}})
+    model = model_reply(monkeypatch, {
+        "title": "# ISSUE-77 Preserve  case?",
+        "description": label + "Keep cAsE.",
+        "tag": {"source": 1, "quote": "ISSUE-77"},
+    })
     commands.handle_input(command, ctx, interactive=False)
     assert ctx.exit_code == 0
+    assert model.call_args.args[1][1]["content"] == html
     assert path.read_text() == f"# ISSUE-77 Preserve  case?\n\n## Description\n\nKeep cAsE.\n\n{WORK_HEADING}\n"
 
 
-def test_repeated_quotations_keep_the_original_gap(session, monkeypatch):
+def test_informal_goal_without_a_ticket_id(session, monkeypatch):
     ctx, command, path = session
-    item = {"source": 1, "quote": "- A repeated item."}
-    model_reply(monkeypatch, {"title": "Keep both items", "description": [item, item]})
-    body = "- A repeated item.\n- A repeated item."
-    commands.handle_input(command + "\n" + body, ctx, interactive=False)
-    assert ctx.exit_code == 0 and body in path.read_text()
+    model_reply(monkeypatch, {"title": "Add CSV export", "description": "Export reports to CSV."})
+    commands.handle_input(command + " I want to export reports to CSV.", ctx, interactive=False)
+    assert ctx.exit_code == 0
+    assert path.read_text().startswith("# Add CSV export\n\n## Description\n\nExport reports to CSV.")
 
 
 def test_repeat_revision_and_rebirth_preserve_each_others_sections(session, monkeypatch, rebirth_timestamp):
@@ -132,11 +138,11 @@ def test_repeat_revision_and_rebirth_preserve_each_others_sections(session, monk
 
 
 @pytest.mark.parametrize("case", ["unnamed", "no input", "missing for revision", "no change supplied",
-                                 "unknown format", "invalid quote", "invalid range", "unclear", "empty reply"])
+                                 "unknown format", "missing description", "multiline title", "unclear", "empty reply"])
 def test_unsuccessful_generation_preserves_files(session, monkeypatch, case):
     ctx, command, path = session
     argument = " Ticket text"
-    model = model_reply(monkeypatch, {"title": "Ticket", "description": {"source": 1, "quote": "absent"}})
+    model = model_reply(monkeypatch, {"title": "Ticket"})
     if case == "unnamed":
         ctx.session_name = None
     elif case == "no input":
@@ -146,8 +152,8 @@ def test_unsuccessful_generation_preserves_files(session, monkeypatch, case):
     elif case in ("no change supplied", "unknown format"):
         path.write_text("A hand-written ticket.\n")
         argument = " --revise" if case == "no change supplied" else " --revise New goal"
-    elif case == "invalid range":
-        model.return_value.text = '{"title":"Title","description":{"source":1,"lines":[1,9]}}'
+    elif case == "multiline title":
+        model.return_value.text = json.dumps({"title": "One\nTwo", "description": "Ticket text"})
     elif case == "unclear":
         model.return_value.text = '{"question":"What is the goal?"}'
     elif case == "empty reply":
@@ -156,7 +162,7 @@ def test_unsuccessful_generation_preserves_files(session, monkeypatch, case):
     commands.handle_input(command + argument, ctx, interactive=False)
     assert ctx.exit_code == 1
     assert (path.read_bytes() if path.exists() else None) == before
-    assert model.call_count == int(case in ("invalid quote", "invalid range", "unclear", "empty reply"))
+    assert model.call_count == int(case in ("missing description", "multiline title", "unclear", "empty reply"))
 
 
 @pytest.mark.parametrize("revision", [False, True])
@@ -188,7 +194,7 @@ def test_revise_description_copies_inline_quotation_and_preserves_progress(sessi
     goal = b"# Old heading\r\n\r\n## Description\r\n\r\n"
     progress = f"{WORK_HEADING}\r\n\r\n> Résumé  \r\n".encode()
     path.write_bytes(goal + b"Original.\r\n\r\n" + progress)
-    model_reply(monkeypatch, {"description": {"source": 1, "quote": "Keep the original  spacing!"}})
+    model_reply(monkeypatch, {"description": "Keep the original  spacing!"})
     commands.handle_input(command + " --revise Description: Keep the original  spacing!", ctx, interactive=False)
     assert ctx.exit_code == 0
     assert path.read_bytes() == goal + b"Keep the original  spacing!\r\n\r\n" + progress
@@ -206,22 +212,24 @@ def test_concurrent_human_goal_edit_wins(session, monkeypatch):
     assert ctx.exit_code == 1 and path.read_text() == original.replace("Previous", "Human")
 
 
-@pytest.mark.parametrize("target", ["missing", "existing", "symlink", "hardlink"])
-def test_normal_file_tools_preserve_the_active_session_file(session, target):
+def test_normal_file_tools_can_write_and_edit_the_session_file(session):
     ctx, _, path = session
-    destination = path
-    if target != "missing":
-        path.write_text("User's original ticket.  \n")
-    if target in ("symlink", "hardlink"):
-        destination = path.with_name("alias.md")
-        if target == "symlink":
-            destination.symlink_to(path)
-        else:
-            os.link(path, destination)
-    calls = [("file_write", {"path": str(destination), "content": "overwrite"}),
-             ("file_edit", {"path": str(destination), "old_text": "original", "new_text": "changed"})]
+    calls = [("file_write", {"path": str(path), "content": "# Original ticket\n"}),
+             ("file_edit", {"path": str(path), "old_text": "Original", "new_text": "Revised"})]
     tools.execute_tool_calls(calls, ctx, LoopDetector(), interactive=False, assistant_content="")
     results = [m for m in ctx.messages if m.get("role") == "tool"]
-    assert len(results) == 2 and all("Session File" in m["content"] for m in results)
-    assert (path.read_bytes() if path.exists() else None) == (
-        None if target == "missing" else b"User's original ticket.  \n")
+    assert [m["tool_call_id"] for m in results] == ["call_0", "call_1"]
+    assert path.read_text() == "# Revised ticket\n"
+
+
+@pytest.mark.parametrize("approved", [False, True])
+def test_interactive_session_file_edit_uses_normal_confirmation(session, monkeypatch, approved):
+    ctx, _, path = session
+    ctx.args.yes = False
+    path.write_text("Original goal\n")
+    args = {"path": str(path), "old_text": "Original", "new_text": "Revised"}
+    confirm = Mock(return_value=approved)
+    monkeypatch.setattr(tools, "confirm_tool", confirm)
+    tools.execute_tool_calls([("file_edit", args)], ctx, LoopDetector(), interactive=True, assistant_content="")
+    confirm.assert_called_once_with("file_edit", args, restricted=False)
+    assert path.read_text() == ("Revised goal\n" if approved else "Original goal\n")

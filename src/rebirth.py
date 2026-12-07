@@ -2,88 +2,26 @@
 
 import json
 
-from markdown_it import MarkdownIt
-
 from src.completion import generate_completion
 from src.config import CONFIG, get_prompt
 from src.history import model_message, sanitize_messages, save_history
 from src.project_files import read_project_files, split_project_files
 from src.prompt import SYSTEM_PROMPT
-from src.session_file import (SESSION_FILE_MESSAGE_NAME, read_session_file_progress,
-                              refresh_session_file, session_file_message, session_file_timestamp)
+from src.session_file import SESSION_FILE_MESSAGE_NAME, refresh_session_file, session_file_message
 
 PIPELINE_REBIRTH = "pipeline_rebirth"
-CORRECTIONS_FENCE = "session-file-corrections"
 
 
-def _summary_messages(previous_context, dialogue, progress):
+def _summary_messages(previous_context, dialogue):
     # A history-only rebirth stores its previous summary just after the main system prompt.
     if previous_context["role"] == "system":
         dialogue = [previous_context, *dialogue]
     transcript = "\n".join(json.dumps(model_message(message), ensure_ascii=False) for message in dialogue)
     instructions = get_prompt(PIPELINE_REBIRTH, "user_prompt").rstrip()
-    system = get_prompt(PIPELINE_REBIRTH, "system_prompt")
-    content = f"{instructions}\n\n{transcript}"
-    if progress:
-        by_date = {}
-        for number, (timestamp, line) in progress.items():
-            by_date.setdefault(timestamp or "undated", {})[number] = line
-        system += "\n" + get_prompt(PIPELINE_REBIRTH, "session_file_review")
-        previous = json.dumps({"rebirth_utc": session_file_timestamp(), "prior_work_so_far_by_utc_date": by_date},
-                              ensure_ascii=False)
-        content = f"{previous}\n\n{content}"
     return [
-        {"role": "system", "content": system},
-        {"role": "user", "content": content},
+        {"role": "system", "content": get_prompt(PIPELINE_REBIRTH, "system_prompt")},
+        {"role": "user", "content": f"{instructions}\n\n{transcript}"},
     ]
-
-
-def _summary_reply(reply, progress, dialogue):
-    """Separate optional line corrections from the summary shown to the user."""
-    if not progress:
-        return reply.strip(), {}
-    tokens = MarkdownIt("commonmark").parse(reply)
-    for index, block in enumerate(tokens):
-        if block.type != "fence" or block.level:
-            continue
-        language = block.info.strip().lower()
-        captioned = (index >= 3 and tokens[index - 2].type == "inline" and
-                     tokens[index - 2].content.strip("*_` :").lower().replace(" ", "-") == CORRECTIONS_FENCE)
-        labeled_json = language in ("", "json") and (captioned or f'"{CORRECTIONS_FENCE}"' in block.content)
-        if language == CORRECTIONS_FENCE or labeled_json:
-            break
-    else:
-        return reply.strip(), {}
-    lines = reply.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    start, end = block.map
-    closing = lines[end - 1].strip()
-    if (len(closing) < len(block.markup) or closing.strip(block.markup[0])
-            or any(line.strip() for line in lines[end:])):
-        raise ValueError("Incomplete Session File corrections. Retry rebirth.")
-    try:
-        edits = json.loads(block.content)
-    except json.JSONDecodeError as error:
-        raise ValueError("Invalid JSON in the Session File corrections. Retry rebirth.") from error
-    if isinstance(edits, dict) and CORRECTIONS_FENCE in edits:
-        edits = edits[CORRECTIONS_FENCE]
-    if not isinstance(edits, dict):
-        raise ValueError("Expected Session File corrections keyed by line number.")
-    sources = [message["content"] for message in dialogue if isinstance(message.get("content"), str)]
-    corrections = {}
-    for key, edit in edits.items():
-        number = int(key) if key.isascii() and key.isdecimal() else None
-        if number not in progress:
-            raise ValueError("A Session File correction must refer to a supplied line number.")
-        evidence = edit.get("evidence") if isinstance(edit, dict) else None
-        if not isinstance(evidence, str) or not evidence.strip() or not any(evidence in source for source in sources):
-            raise ValueError("A Session File correction must quote evidence from the transcript.")
-        corrections[number] = (progress[number], edit.get("replacement"))
-    if captioned:
-        start = tokens[index - 2].map[0]
-        index -= 3
-    if index and tokens[index - 1].type == "hr":
-        start = tokens[index - 1].map[0]
-    return "\n".join(lines[:start]).strip(), corrections
 
 
 def run_rebirth(ctx, *, on_summarize=None):
@@ -103,12 +41,10 @@ def run_rebirth(ctx, *, on_summarize=None):
             ctx.messages = refreshed
         return None
 
-    progress = read_session_file_progress(ctx.session_name)
     if on_summarize is not None:
         on_summarize()
-    request = _summary_messages(conversation[1], dialogue, progress)
-    reply = generate_completion(ctx.client, request).text
-    summary, corrections = _summary_reply(reply, progress, dialogue)
+    request = _summary_messages(conversation[1], dialogue)
+    summary = generate_completion(ctx.client, request).text.strip()
     if not summary:
         return summary
 
@@ -116,7 +52,7 @@ def run_rebirth(ctx, *, on_summarize=None):
     recent = dialogue[-limit:] if limit > 0 else []
     while recent and recent[0]["role"] == "tool":
         recent.pop(0)
-    with session_file_message(ctx.session_name, summary=summary, corrections=corrections) as snapshot:
+    with session_file_message(ctx.session_name, summary=summary) as snapshot:
         context = snapshot or {
             "role": "system",
             "content": get_prompt(PIPELINE_REBIRTH, "summary_context", summary=summary),

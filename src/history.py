@@ -116,9 +116,10 @@ def load_history(history_file):
 
 def restore_history(history_file, system_prompt, *, session_name=None, resume_prompt=None):
     """Restore usable conversation state for startup or an active session switch."""
-    messages = load_history(history_file)
-    if messages:
-        messages = [restore_session_file_reference(m, session_name) for m in sanitize_messages(messages)]
+    messages = [restore_session_file_reference(m, session_name)
+                for m in sanitize_messages(load_history(history_file))]
+    if messages and messages[0]["role"] == "system":
+        messages[0]["content"] = system_prompt
     conversation, project_files = split_project_files(messages)
     if not conversation:
         conversation = [{"role": "system", "content": system_prompt}]

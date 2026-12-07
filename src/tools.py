@@ -16,8 +16,8 @@ import time
 
 from src.config import CONFIG, get_prompt
 from src.display import BOLD, DIM, GREEN, RED, RESET, YELLOW, _log_tool_call
-from src.session_file import is_session_file_target, session_file_path
 from src.shell import _as_bool, is_restricted_bash, needs_tty, tool_bash_run
+
 
 def execute_tool_calls(calls, ctx, detector, *, interactive, assistant_content):
     """Append the assistant tool_calls message + paired tool results for `calls`
@@ -33,16 +33,12 @@ def execute_tool_calls(calls, ctx, detector, *, interactive, assistant_content):
             for i, (name, args) in enumerate(calls)
         ],
     })
-    session_path = session_file_path(ctx.session_name, must_exist=False)
     for i, (name, args) in enumerate(calls):
         call_id = f"call_{i}"
         _log_tool_call(name, args, interactive=interactive, verbose=ctx.args.verbose)
-        writes_session_file = (name in ("file_write", "file_edit")
-                               and is_session_file_target(session_path, args.get("path")))
-
         # Tool-safety confirmation is interactive-only — non-interactive (--prompt)
         # has no TTY to confirm at, so it auto-executes (caller opted in via --prompt).
-        if interactive and not writes_session_file:
+        if interactive:
             protected = CONFIG.get("rules", {}).get("protected_paths", [])
             tool_path = args.get("path", "")
             is_safe = name in SAFE_TOOLS and not is_protected_path(tool_path, protected)
@@ -57,9 +53,7 @@ def execute_tool_calls(calls, ctx, detector, *, interactive, assistant_content):
                                              "content": get_prompt("pipeline_tool_skipped", "message")})
                     return True
 
-        if writes_session_file:
-            result = get_prompt("pipeline_tool_errors", "session_file_write")
-        elif name in TOOL_DISPATCH:
+        if name in TOOL_DISPATCH:
             t0 = time.time()
             result = TOOL_DISPATCH[name](args)
             if interactive:
